@@ -64,10 +64,20 @@ IFS= read -r input || exit 1
 printf '%s\n' verified > .probe-child-replied
 printf '%s\n' NATIVE_PROBE_REPLY_OK
 SH
+if [[ "$#" -gt 1 || ( "$#" -eq 1 && "$1" != "--policy-matrix" ) ]]; then
+  echo "Usage: $0 [--policy-matrix]" >&2
+  exit 64
+fi
+if [[ "$#" -eq 1 ]]; then
+  xcrun clang -arch "$arch" -mmacosx-version-min=14.0 -Wall -Wextra \
+    "$root/scripts/native-host-probe/PolicyChild.c" -o "$stage/PolicyChild"
+  codesign --force --sign - "$stage/PolicyChild"
+  codesign --verify --strict "$stage/PolicyChild"
+fi
 # A fresh isolated child environment only; never change the user's shell
 # profile, cmux config, socket, Keychain, or global environment.
 echo "=== Run independent host fixture ==="
-python3 -u - "$app/Contents/MacOS/NativeHost" "$stage" "$root/Resources/ghostty" <<'PY'
+python3 -u - "$app/Contents/MacOS/NativeHost" "$stage" "$root/Resources/ghostty" "${1:-}" <<'PY'
 import os, pathlib, subprocess, sys
 stage = pathlib.Path(sys.argv[2])
 env = {k:v for k,v in os.environ.items() if not k.startswith(("CMUX_", "GHOSTTY_", "XDG_", "DYLD_", "ZDOTDIR", "BASH_ENV", "ENV", "TMUX"))}
@@ -79,13 +89,44 @@ env.update(HOME=str(stage/"home"), ZDOTDIR=str(stage/"home"),
            TERMINFO=str(pathlib.Path(sys.argv[3])/"terminfo"),
            CMUX_NATIVE_PROBE_DIRECTORY=str(stage/"work"),
            GHOSTTY_LOG="stderr")
-try:
-    result = subprocess.run([sys.argv[1]], env=env, cwd=stage/"work", timeout=60)
-except subprocess.TimeoutExpired:
-    print("FAIL independent native host exceeded 60 seconds")
-    sys.exit(1)
-finally:
+def run_case(name, child_env, work, low_limit=False):
+    work.mkdir(exist_ok=True)
+    child_env["CMUX_NATIVE_PROBE_DIRECTORY"] = str(work)
+    print(f"=== Fixture case: {name} ===")
+    command = [sys.argv[1]]
+    if low_limit:
+        command = [sys.executable, "-c",
+                   "import os, resource, sys; _, hard = resource.getrlimit(resource.RLIMIT_NOFILE); "
+                   "resource.setrlimit(resource.RLIMIT_NOFILE, (min(256, hard) if hard != resource.RLIM_INFINITY else 256, hard)); "
+                   "os.execv(sys.argv[1], sys.argv[1:])", sys.argv[1]]
+    try:
+        result = subprocess.run(command, env=child_env, cwd=work, timeout=60)
+        success = result.returncode == 0
+    except subprocess.TimeoutExpired:
+        print("FAIL independent native host exceeded 60 seconds")
+        success = False
     for marker in (".probe-child-started", ".probe-child-replied"):
-        print(f"Fixture {marker}: {'present' if (stage/'work'/marker).is_file() else 'absent'}")
-sys.exit(result.returncode)
+        present = (work/marker).is_file()
+        print(f"Fixture {marker}: {'present' if present else 'absent'}")
+        success = success and present
+    print(f"{'PASS' if success else 'FAIL'} fixture case {name}")
+    return success
+
+if sys.argv[4] != "--policy-matrix":
+    sys.exit(0 if run_case("original", env, stage/"work") else 1)
+
+base = {k:v for k,v in env.items() if k not in ("LANG", "LANGUAGE", "LC_ALL") and not k.startswith("LC_")}
+base.update(CMUX_NATIVE_PROBE_POLICY_MATRIX="1",
+            CMUX_NATIVE_PROBE_POLICY_CHILD=str(stage/"PolicyChild"),
+            CMUX_NATIVE_PROBE_EXPECTED_RESOURCES=sys.argv[3],
+            NO_COLOR="fixture-sentinel")
+cases = [
+    ("finder-like-no-locale", {}, False),
+    ("terminal-utf8-low-fd", {"LANG": "en_US.UTF-8"}, True),
+    ("candidate-aligned", {"LANG": "en_US.UTF-8", "LC_NUMERIC": "C", "CMUX_NATIVE_PROBE_ALIGNED": "1"}, False),
+]
+results = [run_case(name, dict(base, **overrides), stage/("work-"+name), low)
+           for name, overrides, low in cases]
+print(f"POLICY MATRIX: {sum(results)}/{len(results)} cases passed")
+sys.exit(0 if all(results) else 1)
 PY

@@ -317,3 +317,27 @@ image provenance using class_getImageName or dladdr. Report all host sentinel
 and new-image checks even if discovery fails. Do not instantiate the classes,
 call the entry point, or weaken the assertion to accept a similarly named
 class. This correction changes only the independent load-only probe.
+
+
+## Unmodified Ghostty process-policy matrix
+
+Retain the exact CMux-selected Ghostty source pin and existing GhosttyKit
+build configuration. No EP Desktop, standalone runtime, or dependency
+source changes. Run `./scripts/probe-native-ghostty-host.sh --policy-matrix`
+on the Mac. Three fresh signed disposable hosts exercise missing locale
+variables, explicit UTF-8 with low inherited soft descriptor limit, and
+a candidate aligned locale/SIGPIPE policy before AppKit startup. All
+retain real PTY round-trip and Metal token checks. The compiled terminal
+fixture checks default SIGPIPE, surface-only environment and engine
+resource path; reports locale and descriptor limits. The independent
+host verifies EPIPE and a real signal-reset subprocess death by SIGPIPE.
+
+Require unchanged process snapshot on bundle load, unchanged cwd/hard
+limit, nondecreasing soft limit, and no unexpected environment keys
+after init and teardown (LANG/LANGUAGE observational in unaligned cases).
+The aligned case additionally requires unchanged locale, signal
+disposition and environment; flags and soft limit remain observational.
+NO_COLOR is a synthetic sentinel, not evidence about CMux Swift startup.
+No user configuration or actual account state is used. This is a raw
+engine fixture, not a production process-policy decision or actual
+mixed-module qualification. Native execution pending.

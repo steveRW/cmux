@@ -79,8 +79,11 @@ static void renderFailed(void *userdata, uint64_t token, ghostty_render_presenta
     // The pinned engine wraps shell commands in login + bash exec -l on macOS.
     // Use its direct argv form instead, with a relative fixture path in the
     // explicit disposable working directory; no expansion or login shell.
-    const char config[] = "shell-integration = none\ncommand = direct:/bin/sh ../fixture.sh\n";
-    ghostty_config_load_string(self.configuration, config, sizeof(config)-1, "native-host-probe");
+    BOOL policyMatrix = getenv("CMUX_NATIVE_PROBE_POLICY_MATRIX") != NULL;
+    const char *config = policyMatrix
+        ? "shell-integration = none\ncommand = direct:../PolicyChild\n"
+        : "shell-integration = none\ncommand = direct:/bin/sh ../fixture.sh\n";
+    ghostty_config_load_string(self.configuration, config, strlen(config), "native-host-probe");
     ghostty_config_finalize(self.configuration);
     ghostty_runtime_config_s runtime = {0};
     runtime.userdata = (__bridge void *)self;
@@ -114,6 +117,11 @@ static void renderFailed(void *userdata, uint64_t token, ghostty_render_presenta
     // would force a shell command regardless of the config prefix.
     surface.command = NULL;
     surface.wait_after_command = true;
+    ghostty_env_var_s policyEnv[] = {{.key = "CMUX_NATIVE_PROBE_SURFACE_ONLY", .value = "surface-owned"}};
+    if (policyMatrix) {
+        surface.env_vars = policyEnv;
+        surface.env_var_count = 1;
+    }
     surface.pty_tee_cb = tee;
     surface.pty_tee_userdata = (__bridge void *)self;
     self.surface = ghostty_surface_new(self.runtime, &surface);
