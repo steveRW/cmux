@@ -105,3 +105,32 @@ must target a dedicated signed CMux worker executable, never re-execute EP.
 No worker routing, user settings, production app, host or target changes in
 this observational checkpoint. Audit remaining call sites, composition,
 resources, window focus, process globals and termination before implementation.
+
+## Explicit worker routing preparation
+
+The 5059b69d Mac probe passed again. Loading alone changed none of the
+monitored settings. Initialization and teardown retained SIGPIPE ignored
+(previously default) and LC_ALL en_US.UTF-8 (previously C). No changed
+environment keys, descriptor limits, cwd, or SIGPIPE flags were reported.
+The actual CMux GhosttyRuntimeCInterop and GhosttyApp initialization also
+pin LC_NUMERIC to C, remove NO_COLOR, and set SHELL; config color parsing
+can initialize the engine before a terminal window. EP's source inventory
+finds only SO_NOSIGPIPE on its native browser control socket, not a process
+signal or locale policy. These are observations, not authorization to
+change host process policy.
+
+The exact Mac git grep inventory located paste snapshot and preparation in
+GhosttyTerminalView, simulator factory in SimulatorPanel, and render factory
+in RemoteCustomSidebarHost. No production interpreter reexec caller was
+found. The first routing change adds explicit mode-routed interpreter and
+render client factories, makes the remote sidebar's lazy client factory an
+injected constructor dependency, and exposes the existing paste snapshot
+client with explicit executable ownership. Standalone defaults are unchanged;
+the simulator already supports explicit executable URL injection. Focused
+sidebar client tests exercise real fixture subprocesses at explicitly selected
+paths and verify the worker mode arguments. This is preparation, not a wired
+native CMux worker target. The native composition still must supply its own
+signed worker executable and plain-text helper paths to every caller. Do not
+fall back to the host's main executable in the hosted configuration. Other
+main-binary assumptions (crash breadcrumbs, terminal identity, remote session
+build information) require distinct identity/resource review.

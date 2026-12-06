@@ -14,6 +14,22 @@ import Testing
 /// tokens), so the spawn → announce → ack → crash → respawn cycle is verified
 /// through a real process boundary without AppKit.
 @Suite(.serialized) struct RenderWorkerClientTests {
+    @Test func explicitWorkerTargetAnnouncesContextWithoutReexecutingHost() async {
+        let target = renderFixtureURL()
+        let client = RenderWorkerClient.worker(executableURL: target, sourceKey: "fixture")
+        #expect(client.executableURL == target)
+        #expect(client.arguments == [RenderWorkerClient.workerModeArgument])
+        #expect(client.sourceKey == "fixture")
+        let collector = RenderEventCollector(stream: await client.subscribe())
+        await client.updateScene(filePath: "/tmp/sidebar.swift", state: [:], topInset: 0, bottomInset: 0)
+        let events = await collector.waitForEvents(count: 1)
+        await client.shutdown()
+        guard case .context = events.first else {
+            Issue.record("expected context from the explicitly selected worker")
+            return
+        }
+    }
+
     @Test func announcesContextOnSpawn() async {
         let client = RenderWorkerClient(executableURL: renderFixtureURL())
         let collector = RenderEventCollector(stream: await client.subscribe())

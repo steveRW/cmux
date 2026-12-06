@@ -4,6 +4,16 @@ import Testing
 @testable import CmuxSidebarInterpreterClient
 
 @Suite struct InterpreterClientTests {
+    @Test func explicitWorkerTargetRendersWithoutReexecutingHost() async {
+        let target = interpreterWorkerURL()
+        let client = InterpreterClient.worker(executableURL: target, timeout: .seconds(10))
+        #expect(client.executableURL == target)
+        #expect(client.arguments == [InterpreterClient.workerModeArgument])
+        let node = await client.render(source: "Text(\"explicit worker\")", state: [:])
+        await client.shutdown()
+        #expect(node?.text == "explicit worker")
+    }
+
     @Test func rendersValidSourceOutOfProcess() async {
         let client = InterpreterClient(executableURL: interpreterWorkerURL(), timeout: .seconds(10))
         let node = await client.render(source: "Text(\"hello\")", state: [:])

@@ -20,6 +20,7 @@ public struct RemoteCustomSidebarHost: View {
     private let dataContext: [String: SwiftValue]
     private let dispatch: SidebarActionDispatch
     private let contentInsets: CustomSidebarContentInsets
+    private let makeClient: @MainActor (String) -> RenderWorkerClient
 
     @Binding private var client: RenderWorkerClient?
     private var sourceKey: String { fileURL.standardizedFileURL.path }
@@ -35,18 +36,25 @@ public struct RemoteCustomSidebarHost: View {
     ///   - client: Window-owned worker client storage; created lazily on the
     ///     first mount and reused across sidebar toggles and provider
     ///     switches within that window.
+    ///   - makeClient: The window owner's worker factory. Standalone callers
+    ///     keep the existing self-reexecution behavior; an embedded owner
+    ///     supplies a factory targeting its own signed worker executable.
     public init(
         fileURL: URL,
         dataContext: [String: SwiftValue],
         dispatch: SidebarActionDispatch,
         contentInsets: CustomSidebarContentInsets = .zero,
-        client: Binding<RenderWorkerClient?>
+        client: Binding<RenderWorkerClient?>,
+        makeClient: @escaping @MainActor (String) -> RenderWorkerClient = {
+            RenderWorkerClient.reexecingCurrentBinary(sourceKey: $0)
+        }
     ) {
         self.fileURL = fileURL
         self.dataContext = dataContext
         self.dispatch = dispatch
         self.contentInsets = contentInsets
         self._client = client
+        self.makeClient = makeClient
     }
 
     public var body: some View {
@@ -66,7 +74,7 @@ public struct RemoteCustomSidebarHost: View {
         .task(id: sourceKey) {
             guard client?.sourceKey != sourceKey else { return }
             let previous = client
-            client = RenderWorkerClient.reexecingCurrentBinary(sourceKey: sourceKey)
+            client = makeClient(sourceKey)
             if let previous {
                 await previous.shutdown()
             }

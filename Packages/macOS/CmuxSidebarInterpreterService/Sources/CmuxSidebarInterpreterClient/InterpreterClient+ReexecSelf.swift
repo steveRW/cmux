@@ -19,8 +19,20 @@ public extension InterpreterClient {
     static func reexecingCurrentBinary(timeout: Duration = .seconds(2)) -> InterpreterClient {
         let binary = Bundle.main.executableURL
             ?? URL(fileURLWithPath: CommandLine.arguments[0])
-        return InterpreterClient(
-            executableURL: binary,
+        return worker(executableURL: binary, timeout: timeout)
+    }
+
+    /// Creates a mode-routed client for an explicitly owned worker executable.
+    ///
+    /// Unlike re-execution, the caller supplies the worker binary. It must
+    /// implement the existing interpreter worker-mode contract.
+    /// - Parameters:
+    ///   - executableURL: The executable that handles the interpreter worker flag.
+    ///   - timeout: Per-render deadline before the worker is terminated.
+    /// - Returns: A lazily launching interpreter client.
+    static func worker(executableURL: URL, timeout: Duration = .seconds(2)) -> InterpreterClient {
+        InterpreterClient(
+            executableURL: executableURL,
             arguments: [workerModeArgument],
             timeout: timeout
         )

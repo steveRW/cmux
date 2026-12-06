@@ -25,8 +25,23 @@ public extension RenderWorkerClient {
     ) -> RenderWorkerClient {
         let binary = Bundle.main.executableURL
             ?? URL(fileURLWithPath: CommandLine.arguments[0])
-        return RenderWorkerClient(
-            executableURL: binary,
+        return worker(executableURL: binary, sourceKey: sourceKey, ackTimeout: ackTimeout)
+    }
+
+    /// Creates a mode-routed client for an explicitly owned worker executable.
+    ///
+    /// - Parameters:
+    ///   - executableURL: The executable that handles the render worker flag.
+    ///   - sourceKey: Optional owner-defined cache key.
+    ///   - ackTimeout: Deadline for scene acknowledgements.
+    /// - Returns: A lazily launching render client.
+    static func worker(
+        executableURL: URL,
+        sourceKey: String? = nil,
+        ackTimeout: Duration = .seconds(3)
+    ) -> RenderWorkerClient {
+        RenderWorkerClient(
+            executableURL: executableURL,
             arguments: [workerModeArgument],
             sourceKey: sourceKey,
             ackTimeout: ackTimeout

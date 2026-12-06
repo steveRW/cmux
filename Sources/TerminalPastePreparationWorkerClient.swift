@@ -63,7 +63,14 @@ struct TerminalPastePreparationWorkerClient: Sendable {
     {
         let binary = Bundle.main.executableURL
             ?? URL(fileURLWithPath: CommandLine.arguments[0])
-        return TerminalPastePreparationWorkerClient(executableURL: binary)
+        return snapshotting(executableURL: binary)
+    }
+
+    /// Creates the snapshot-only client for an explicitly owned worker binary.
+    /// The existing preparation protocol supplies the worker flag and request
+    /// directory; no main-application executable is inferred here.
+    static func snapshotting(executableURL: URL) -> TerminalPastePreparationWorkerClient {
+        TerminalPastePreparationWorkerClient(executableURL: executableURL)
     }
 
 #if compiler(>=6.2)
