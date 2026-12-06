@@ -14,7 +14,7 @@ fi
 arch="$(uname -m)"
 archive="$(python3 "$root/scripts/native-host-probe/select_archive.py" "$root/GhosttyKit.xcframework" "$arch")"
 printf 'Selected pinned macOS archive: %s\n' "$archive"
-xcrun lipo -verify_arch "$arch" "$archive"
+xcrun lipo "$archive" -verify_arch "$arch"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/cmux-native-engine.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Ghostty Native Host.app"
