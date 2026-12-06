@@ -2,11 +2,19 @@
 # Development-only isolated engine probe; does not build, launch or replace cmux.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-archive="$root/GhosttyKit.xcframework/macos-arm64_x86_64/libghostty.a"
 header="$root/ghostty/include"
-test "$(git -C "$root/ghostty" rev-parse HEAD)" = ef4f1570d62117ebc51e3b0f07ad4f34032267b6
-test -f "$archive"
-test -f "$header/ghostty.h"
+if [[ "$(git -C "$root/ghostty" rev-parse HEAD)" != ef4f1570d62117ebc51e3b0f07ad4f34032267b6 ]]; then
+  echo "FAIL Ghostty source pin mismatch" >&2
+  exit 1
+fi
+if [[ ! -f "$header/ghostty.h" ]]; then
+  echo "FAIL canonical Ghostty header missing" >&2
+  exit 1
+fi
+arch="$(uname -m)"
+archive="$(python3 "$root/scripts/native-host-probe/select_archive.py" "$root/GhosttyKit.xcframework" "$arch")"
+printf 'Selected pinned macOS archive: %s\n' "$archive"
+xcrun lipo -verify_arch "$arch" "$archive"
 stage="$(mktemp -d "${TMPDIR:-/tmp}/cmux-native-engine.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 app="$stage/Ghostty Native Host.app"
@@ -29,18 +37,20 @@ for path, info in [
     with (path / "Contents/Info.plist").open("wb") as f:
         plistlib.dump(info, f)
 PY
-arch="$(uname -m)"
 # Use the same pinned static engine and framework linkage as the native app.
 # Keep the host executable entirely independent of the engine.
+echo "=== Compile engine bundle ==="
 xcrun clang -arch "$arch" -mmacosx-version-min=14.0 -fobjc-arc -fblocks \
   -bundle -I "$header" "$root/scripts/native-host-probe/GhosttyProbe.m" "$archive" \
   -framework AppKit -framework Metal -framework QuartzCore -framework IOSurface \
   -framework UniformTypeIdentifiers -framework Carbon -framework CoreText \
   -framework CoreGraphics -framework IOKit -framework Security -framework SystemConfiguration \
   -lc++ -lz -liconv -o "$bundle/Contents/MacOS/GhosttyNativeProbe"
+echo "=== Compile independent host ==="
 xcrun clang -arch "$arch" -mmacosx-version-min=14.0 -fobjc-arc -fblocks \
   "$root/scripts/native-host-probe/Host.m" -framework AppKit \
   -o "$app/Contents/MacOS/NativeHost"
+echo "=== Sign and verify fixture ==="
 codesign --force --sign - "$bundle"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
@@ -54,6 +64,7 @@ printf '%s\n' NATIVE_PROBE_REPLY_OK
 SH
 # A fresh isolated child environment only; never change the user's shell
 # profile, cmux config, socket, Keychain, or global environment.
+echo "=== Run independent host fixture ==="
 python3 -u - "$app/Contents/MacOS/NativeHost" "$stage" "$root/Resources/ghostty" <<'PY'
 import os, pathlib, subprocess, sys
 stage = pathlib.Path(sys.argv[2])

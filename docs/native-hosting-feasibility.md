@@ -15,8 +15,17 @@ dependencies set up:
 
 ```sh
 python3 scripts/verify-local.py
+python3 scripts/native-host-probe/test_select_archive.py
 bash scripts/probe-native-ghostty-host.sh
 ```
+
+The first Mac attempt at e100cfd2 stopped before compilation because the
+prebuilt XCFramework declares `ghostty-internal.a`, not `libghostty.a`. The
+probe now selects the unique macOS slice for the current architecture from
+`Info.plist`, checks the source/build stamps and archive architecture, and
+prints phase diagnostics. Portable manifest regression tests cover the observed
+filename, wrong slices, ambiguous entries, missing files and invalid stamps/paths.
+No cache or upstream build changes are needed.
 
 The script compiles two independent Objective-C binaries (the host links no
 Ghostty symbols), packages and ad-hoc signs a unique temporary app and bundle,
