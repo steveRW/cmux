@@ -301,3 +301,19 @@ clean up the fixture. The existing Debug image is a feasibility input, not a
 production module target, principal ABI, approved resource layout or hosted
 startup implementation. Actual app-level composition, scoped storage, worker
 ownership, and final signing remain open. EP remains untouched.
+
+
+### Application image discovery correction
+
+At 1029dfd4 the independent fixture compiled, signed and strictly verified;
+NSBundle loadAndReturnError returned success and isLoaded was true. The
+objc_copyClassNamesForImage query returned zero and the original probe stopped
+before checking host sentinels. Actual image mapping and class registration
+were not independently demonstrated. Match the canonical dyld path against
+the exact expected executable and pre-load image inventory; use the actual
+dyld spelling for diagnostic enumeration. Resolve the exact qualified Swift
+class names (cmux_DEV or cmux), require their expected superclass and verify
+image provenance using class_getImageName or dladdr. Report all host sentinel
+and new-image checks even if discovery fails. Do not instantiate the classes,
+call the entry point, or weaken the assertion to accept a similarly named
+class. This correction changes only the independent load-only probe.

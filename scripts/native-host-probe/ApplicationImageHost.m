@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <mach-o/dyld.h>
+#import <dlfcn.h>
 #import <objc/runtime.h>
 
 static BOOL check(BOOL condition, NSString *message) {
@@ -14,16 +15,49 @@ static BOOL check(BOOL condition, NSString *message) {
 @implementation CMUXLoadFixtureDelegate
 @end
 
-static BOOL containsClass(NSArray<NSString *> *names, NSString *suffix) {
-    for (NSString *name in names) {
-        // Swift runtime class names may be demangled or mangled.
-        if ([name hasSuffix:suffix]) {
-            Class cls = NSClassFromString(name);
-            if (cls != Nil) {
-                printf("Registered original class: %s\n", name.UTF8String);
-                return YES;
-            }
-        }
+// NSBundle's executable path is not necessarily the spelling dyld uses.
+// Obtain the actual image name, then resolve Swift classes by qualified name.
+static NSString *canonicalPath(const char *path) {
+    if (!path) return nil;
+    return [NSString stringWithUTF8String:path].stringByResolvingSymlinksInPath;
+}
+
+static NSSet<NSString *> *loadedImages(void) {
+    NSMutableSet<NSString *> *paths = [NSMutableSet set];
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        NSString *path = canonicalPath(_dyld_get_image_name(i));
+        if (path) [paths addObject:path];
+    }
+    return paths;
+}
+
+static BOOL classBelongsToImage(Class cls, NSString *expectedPath) {
+    NSString *owner = canonicalPath(class_getImageName(cls));
+    if (owner && [owner isEqualToString:expectedPath]) return YES;
+    // Non-generic Swift classes may be realized lazily. Check the metadata's
+    // mapped image as an independent provenance check.
+    Dl_info info = {0};
+    if (dladdr((__bridge const void *)cls, &info) != 0) {
+        NSString *mapped = canonicalPath(info.dli_fname);
+        if (mapped && [mapped isEqualToString:expectedPath]) return YES;
+    }
+    fprintf(stderr, "Class provenance: %s owner=%s expected=%s\n",
+            class_getName(cls), owner.UTF8String ?: "(unknown)", expectedPath.UTF8String);
+    return NO;
+}
+
+static BOOL resolveOriginalClass(NSString *name, NSString *imagePath, Class superclass) {
+    // Xcode's Debug product module name is cmux_DEV; retain the original cmux
+    // spelling as a candidate. Require the exact class, not a suffix match.
+    for (NSString *module in @[@"cmux_DEV", @"cmux"]) {
+        NSString *qualified = [NSString stringWithFormat:@"%@.%@", module, name];
+        Class cls = NSClassFromString(qualified);
+        printf("Class lookup %s: %s\n", qualified.UTF8String, cls ? "found" : "not found");
+        if (!cls) continue;
+        if (class_getSuperclass(cls) != superclass) continue;
+        if (!classBelongsToImage(cls, imagePath)) continue;
+        printf("Verified original class: %s\n", class_getName(cls));
+        return YES;
     }
     return NO;
 }
@@ -45,7 +79,7 @@ int main(int argc, const char *argv[]) {
         window.title = @"Independent host sentinel";
         NSArray<NSWindow *> *windowsBefore = app.windows.copy;
         NSApplicationActivationPolicy policy = app.activationPolicy;
-        uint32_t imageCount = _dyld_image_count();
+        NSSet<NSString *> *imagesBefore = loadedImages();
 
         NSBundle *bundle = [NSBundle bundleWithPath:bundlePath];
         NSError *error = nil;
@@ -56,38 +90,51 @@ int main(int argc, const char *argv[]) {
         }
         if (!check(bundle.isLoaded, @"original CMux Debug image loaded through NSBundle")) return 1;
 
-        // Inspect only the registered classes; do not construct AppDelegate,
-        // call main, start cmuxApp, create a CMux window or unload the image.
-        unsigned int count = 0;
-        const char **classNames = objc_copyClassNamesForImage(bundle.executablePath.fileSystemRepresentation, &count);
-        NSMutableArray<NSString *> *names = [NSMutableArray array];
-        for (unsigned int i = 0; i < count; i++) {
-            [names addObject:[NSString stringWithUTF8String:classNames[i]]];
+        // Prove the executable image actually entered the host's address space.
+        NSString *expected = bundle.executablePath.stringByResolvingSymlinksInPath;
+        NSString *actualImageName = nil;
+        for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+            const char *raw = _dyld_get_image_name(i);
+            if ([canonicalPath(raw) isEqualToString:expected]) {
+                actualImageName = [NSString stringWithUTF8String:raw];
+                break;
+            }
         }
-        free(classNames);
-        printf("Registered image class count: %u\n", count);
-        if (!check(containsClass(names, @"AppDelegate"), @"original CMux AppDelegate class registered")) return 1;
-        if (!check(containsClass(names, @"CmuxMainWindow"), @"original CMux main-window class registered")) return 1;
-        if (!check(app.delegate == delegate, @"host application delegate unchanged")) return 1;
-        if (!check(app.mainMenu == menu, @"host main menu unchanged")) return 1;
-        if (!check([app.windows isEqualToArray:windowsBefore] && [app.windows containsObject:window],
-                   @"host window inventory unchanged")) return 1;
-        if (!check(app.activationPolicy == policy, @"host activation policy unchanged")) return 1;
+        BOOL imagePresent = actualImageName != nil && ![imagesBefore containsObject:expected];
+        BOOL passed = check(imagePresent, @"exact original CMux image newly mapped by dyld");
+        if (imagePresent) {
+            printf("Actual dyld image: %s\n", actualImageName.UTF8String);
+            unsigned int count = 0;
+            const char **names = objc_copyClassNamesForImage(actualImageName.fileSystemRepresentation, &count);
+            printf("Image class inventory (diagnostic): %u\n", count);
+            free(names);
+            // Resolve metadata only; never instantiate either class.
+            passed &= check(resolveOriginalClass(@"AppDelegate", expected, NSObject.class),
+                            @"original CMux AppDelegate class resolved with image provenance");
+            passed &= check(resolveOriginalClass(@"CmuxMainWindow", expected, NSWindow.class),
+                            @"original CMux main-window class resolved with image provenance");
+        }
+
+        // Report every host sentinel even when a previous assertion failed.
+        passed &= check(app.delegate == delegate, @"host application delegate unchanged");
+        passed &= check(app.mainMenu == menu, @"host main menu unchanged");
+        passed &= check([app.windows isEqualToArray:windowsBefore] && [app.windows containsObject:window],
+                        @"host window inventory unchanged");
+        passed &= check(app.activationPolicy == policy, @"host activation policy unchanged");
 
         NSString *hostRoot = NSBundle.mainBundle.bundlePath.stringByResolvingSymlinksInPath;
-        for (uint32_t i = imageCount; i < _dyld_image_count(); i++) {
-            const char *raw = _dyld_get_image_name(i);
-            if (!raw) continue;
-            NSString *path = [NSString stringWithUTF8String:raw].stringByResolvingSymlinksInPath;
+        for (NSString *path in loadedImages()) {
+            if ([imagesBefore containsObject:path]) continue;
             printf("Loaded image: %s\n", path.UTF8String);
             BOOL contained = [path hasPrefix:[hostRoot stringByAppendingString:@"/"]];
             BOOL system = [path hasPrefix:@"/System/"] || [path hasPrefix:@"/usr/lib/"] ||
                           [path hasPrefix:@"/Library/Apple/System/Library/"];
             if (!contained && !system) {
                 fprintf(stderr, "FAIL unexpected external loaded image: %s\n", path.UTF8String);
-                return 1;
+                passed = NO;
             }
         }
+        if (!passed) return 1;
         [window close];
         printf("RESULT: PASS original CMux application image load-only (not hosted startup or UI)\n");
         return 0;
