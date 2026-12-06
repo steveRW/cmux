@@ -233,3 +233,34 @@ second clipboard service; the hosted path must wire the single shared owner
 before any consumers and must not fall back to the host executable. The
 existing static accesses remain until that composition is safely established.
 Native compile and actual simulator/paste behavior remain unqualified.
+
+
+## Relocated helper packaging qualification
+
+At c0db5bd3 Steve recovered the successful Mac logs: the simulator factory's
+selected disposable executable test ran and passed (one Swift Testing test),
+and the warm standalone build-only passed in 277 seconds without replacing
+the running app, daemon or tag state. The static preflight transcript was not
+recovered. No actual simulator or clipboard operation was qualified.
+
+The next worker-only probe additionally constructs a disposable helper app
+at a different path using the already built worker-only Mach-O, its existing
+Frameworks directory and conservative Resources closure. The original
+plain-text paste helper is copied to its own explicit resource path; unrelated
+Resources/bin commands are omitted. A fresh minimal helper Info.plist gives
+the fixture a unique identity, without inheriting the standalone app's URL
+handlers or startup metadata. Existing framework signatures are preserved;
+both the helper and its plain-text executable must pass strict verification.
+Reject links escaping the relocated bundle. The test executes the same real
+interpreter, invalid-mode, paste-validation and render-EOF probes at the
+relocated path with a scrubbed environment, plus the plain-text helper's
+argument rejection before any pasteboard access. It reports linked libraries
+for the subsequent dependency review and deletes the entire fixture.
+
+The helper shape in this probe is a test fixture only, not a new EP native
+module architecture or an approved production layout. The worker-only
+variant still uses the full app source graph and conservatively retains
+resources outside bin; size reduction and exact resource closure for full
+simulator/paste/render behavior remain open. No helper is installed or
+exported, no host module is registered, no production signing or entitlement
+change is made. A development-only ad-hoc signature is not release signing.

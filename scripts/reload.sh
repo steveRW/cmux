@@ -2170,6 +2170,7 @@ fi
 if [[ "$WORKER_ONLY_PROBE" -eq 1 ]]; then
   echo "==> validating worker-only entry in the signed staged artifact"
   python3 "$SCRIPT_DIR/native-host-probe/test_worker_executable.py" "$APP_PATH/Contents/MacOS/$APP_EXECUTABLE_NAME"
+  python3 "$SCRIPT_DIR/native-host-probe/probe_relocated_worker.py" "$APP_PATH/Contents/MacOS/$APP_EXECUTABLE_NAME"
 fi
 
 TAG_LAUNCHD_LABEL=""
