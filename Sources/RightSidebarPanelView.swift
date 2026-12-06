@@ -510,7 +510,10 @@ struct RightSidebarPanelView: View {
                     dispatch: makeCmuxSidebarActionDispatch(),
                     contentInsets: CustomSidebarContentInsets(top: 8, bottom: 8),
                     rendersInProcess: customSidebarRenderer == .inProcess,
-                    client: $customSidebarWorkerClient
+                    client: $customSidebarWorkerClient,
+                    makeClient: { sourceKey in
+                        tabManager.makeCustomSidebarRenderWorker(sourceKey: sourceKey)
+                    }
                 )
             }
             .onDisappear {

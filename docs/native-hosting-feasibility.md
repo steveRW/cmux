@@ -182,3 +182,28 @@ The probe variant is a development executable, not the final packaged helper;
 production helper packaging/resource paths, signing, simulator/actual paste
 and render behavior and hosted composition remain open. No EP process policy
 or native module catalog changes.
+
+
+## Window-owned sidebar render worker identity
+
+At 2aa33d75 the isolated signed worker-only variant passed all nine runtime
+assertions on the Mac (928 seconds, all 17 static checks passed, no running
+app, daemon or tag state changed). Simulator and full paste/render behavior
+remain unqualified. The actual left sidebar, right sidebar and custom pane
+render mounts all have the window's TabManager available. Supply the existing
+explicit RenderWorkerClient factory through that owner, with an immutable URL
+constructor parameter. Standalone default resolution is unchanged. The
+future hosted composition must supply its qualified signed helper explicitly;
+this is not a hosted composition or helper packaging implementation. No new
+global service, fallback retry, or process-policy mutation is introduced.
+The existing package fixture proved the explicit executable route; native
+compilation and actual view mount coverage remain required for this wiring.
+
+The pasteboard service and surface dependency bundle are existing static
+transitional composition owners used throughout the app (not just terminal
+views). Do not duplicate their state or replace ordinary clipboard consumers.
+Both snapshot and preparation worker paths need an explicit owned executable,
+and preparation must also resolve the existing plain-text helper. Simulator
+creation and restore route through Workspace+SimulatorPane and the existing
+SimulatorPanel factory. Audit their owner initialization order and ownership
+scope before moving these seams; do not fall back to the host executable.

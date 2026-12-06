@@ -35,7 +35,10 @@ struct CustomSidebarPanelView: View {
                         dispatch: makeCmuxSidebarActionDispatch(),
                         contentInsets: CustomSidebarContentInsets.zero,
                         rendersInProcess: customSidebarRenderer == .inProcess,
-                        client: $renderWorkerClient
+                        client: $renderWorkerClient,
+                        makeClient: { sourceKey in
+                            tabManager.makeCustomSidebarRenderWorker(sourceKey: sourceKey)
+                        }
                     )
                 }
             } else {

@@ -17,6 +17,7 @@ import CmuxRemoteSession
 import CmuxSettings
 import CmuxSidebar
 import CmuxSidebarGit
+import CmuxSidebarInterpreterClient
 import CmuxWorkspaces
 import CoreVideo
 import Combine
@@ -484,6 +485,15 @@ class TabManager: ObservableObject {
     private let defaultWorkspaceWorkingDirectoryProvider: () -> String
     private let ghosttyWorkingDirectoryInheritanceProvider: () -> GhosttyWorkingDirectoryInheritance
     let workspaceCustomizationStore: WorkspaceCustomizationStore
+    /// Worker identity supplied by this window's composition owner.
+    let sidebarRenderWorkerExecutableURL: URL
+
+    func makeCustomSidebarRenderWorker(sourceKey: String) -> RenderWorkerClient {
+        RenderWorkerClient.worker(
+            executableURL: sidebarRenderWorkerExecutableURL,
+            sourceKey: sourceKey
+        )
+    }
     private var lastFocusHistoryIncludesPanesAndTabs: Bool
     let nativeSSHConnectionBroker: NativeSSHConnectionBroker
     let agentChatResumeIntentRecorder: any AgentChatResumeIntentRecording
@@ -614,10 +624,13 @@ class TabManager: ObservableObject {
         managedDevicePolicy: ManagedDevicePolicy = ManagedDevicePolicy(),
         fileContentChangeCoordinator: FileContentChangeCoordinator? = nil,
         cloudWorkspaceSelection: CloudWorkspaceSelectionState? = nil,
-        sshClipboardWriteTrustStore: SSHClipboardWriteTrustStore? = nil
+        sshClipboardWriteTrustStore: SSHClipboardWriteTrustStore? = nil,
+        sidebarRenderWorkerExecutableURL: URL = Bundle.main.executableURL
+            ?? URL(fileURLWithPath: CommandLine.arguments[0])
     ) {
         let tabDragTransferRegistry = tabDragTransferRegistry ?? TabDragTransferRegistry()
         self.managedDevicePolicy = managedDevicePolicy
+        self.sidebarRenderWorkerExecutableURL = sidebarRenderWorkerExecutableURL
         self.sshClipboardWriteTrustStore = sshClipboardWriteTrustStore ?? SSHClipboardWriteTrustStore(defaults: .standard)
         self.cloudWorkspaceSelection = cloudWorkspaceSelection ?? CloudWorkspaceSelectionState(scopeProvider: { nil })
         self.settings = settings

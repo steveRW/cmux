@@ -13109,7 +13109,10 @@ struct VerticalTabsSidebar: View, Equatable {
                             bottom: SidebarWorkspaceScrollInsets.workspaceList.bottom
                         ),
                         rendersInProcess: inMemoryTemplatePreview != nil || customSidebarRenderer == .inProcess,
-                        client: $sidebarRenderWorkerClient
+                        client: $sidebarRenderWorkerClient,
+                        makeClient: { sourceKey in
+                            tabManager.makeCustomSidebarRenderWorker(sourceKey: sourceKey)
+                        }
                     )
                 }
             }
