@@ -57,9 +57,11 @@ codesign --verify --deep --strict "$app"
 cat > "$stage/fixture.sh" <<'SH'
 #!/bin/sh
 trap 'exit 1' HUP INT TERM
+printf '%s\n' started > .probe-child-started
 printf '%s\n' NATIVE_PROBE_READY
 IFS= read -r input || exit 1
 [ "$input" = native-probe-input ] || exit 2
+printf '%s\n' verified > .probe-child-replied
 printf '%s\n' NATIVE_PROBE_REPLY_OK
 SH
 # A fresh isolated child environment only; never change the user's shell
@@ -76,11 +78,14 @@ env.update(HOME=str(stage/"home"), ZDOTDIR=str(stage/"home"),
            GHOSTTY_RESOURCES_DIR=sys.argv[3],
            TERMINFO=str(pathlib.Path(sys.argv[3])/"terminfo"),
            CMUX_NATIVE_PROBE_DIRECTORY=str(stage/"work"),
-           CMUX_NATIVE_PROBE_SCRIPT=str(stage/"fixture.sh"))
+           GHOSTTY_LOG="stderr")
 try:
     result = subprocess.run([sys.argv[1]], env=env, cwd=stage/"work", timeout=60)
 except subprocess.TimeoutExpired:
     print("FAIL independent native host exceeded 60 seconds")
     sys.exit(1)
+finally:
+    for marker in (".probe-child-started", ".probe-child-replied"):
+        print(f"Fixture {marker}: {'present' if (stage/'work'/marker).is_file() else 'absent'}")
 sys.exit(result.returncode)
 PY

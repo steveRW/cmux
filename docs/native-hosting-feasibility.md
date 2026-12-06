@@ -39,6 +39,16 @@ full cmux workspace/menus, worker routing, global state isolation, or safe
 shutdown of the full application. Native Mac execution is required; source
 inspection alone is not a passing test.
 
+At 29584a01 the Mac compiled and signed both binaries, dynamically loaded the
+engine and created a real 79 x 20 surface; the host survived teardown. The PTY
+round-trip and render token were not observed before the deadline. The pinned
+engine's Darwin command wrapper prepends `exec -l` to shell commands, so the
+fixture now uses the config's `direct:/bin/sh ../fixture.sh` form instead of
+a nested exec. The engine still uses the OS login wrapper; the direct command
+does not invoke a login shell or expand a caller command. Child marker files
+in the disposable working directory and PTY byte counts distinguish startup,
+IO and renderer failures. Native rerun required.
+
 The full native adapter still requires a source-grounded lifecycle boundary.
 The standalone cmuxApp initializer performs password migration, CLI forwarding,
 Rosetta relaunch, process environment changes, settings/auth/service composition,

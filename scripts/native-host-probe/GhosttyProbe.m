@@ -67,8 +67,8 @@ static void renderFailed(void *userdata, uint64_t token, ghostty_render_presenta
     self.completion = completion;
     self.output = [NSMutableData data];
     // Do not parse the host's CLI flags or load the user's Ghostty config.
-    char program[] = "ghostty-native-host-probe";
-    char *argv[] = {program, NULL};
+    static char program[] = "ghostty-native-host-probe";
+    static char *argv[] = {program, NULL};
     if (ghostty_init(1, argv) != 0) {
         [self finish:NO reason:@"ghostty_init failed"]; return;
     }
@@ -76,7 +76,10 @@ static void renderFailed(void *userdata, uint64_t token, ghostty_render_presenta
     if (!self.configuration) {
         [self finish:NO reason:@"config allocation failed"]; return;
     }
-    const char config[] = "shell-integration = none\n";
+    // The pinned engine wraps shell commands in login + bash exec -l on macOS.
+    // Use its direct argv form instead, with a relative fixture path in the
+    // explicit disposable working directory; no expansion or login shell.
+    const char config[] = "shell-integration = none\ncommand = direct:/bin/sh ../fixture.sh\n";
     ghostty_config_load_string(self.configuration, config, sizeof(config)-1, "native-host-probe");
     ghostty_config_finalize(self.configuration);
     ghostty_runtime_config_s runtime = {0};
@@ -107,9 +110,9 @@ static void renderFailed(void *userdata, uint64_t token, ghostty_render_presenta
     surface.userdata = (__bridge void *)self;
     surface.scale_factor = self.window.backingScaleFactor;
     surface.working_directory = getenv("CMUX_NATIVE_PROBE_DIRECTORY");
-    // The launcher supplies an isolated directory and a fixed shell fixture.
-    // No caller-supplied command, login profile, or user's session is used.
-    surface.command = "exec /bin/sh \"$CMUX_NATIVE_PROBE_SCRIPT\"";
+    // Preserve the direct command parsed above. The surface command option
+    // would force a shell command regardless of the config prefix.
+    surface.command = NULL;
     surface.wait_after_command = true;
     surface.pty_tee_cb = tee;
     surface.pty_tee_userdata = (__bridge void *)self;
@@ -143,6 +146,10 @@ static void renderFailed(void *userdata, uint64_t token, ghostty_render_presenta
     if (self.output.length + bytes.length > 65536) {
         [self finish:NO reason:@"fixture exceeded output bound"]; return;
     }
+    if (self.output.length == 0) {
+        printf("PTY tee received first %lu bytes\n", (unsigned long)bytes.length);
+        fflush(stdout);
+    }
     [self.output appendData:bytes];
     NSData *ready = [@"NATIVE_PROBE_READY" dataUsingEncoding:NSUTF8StringEncoding];
     NSData *reply = [@"NATIVE_PROBE_REPLY_OK" dataUsingEncoding:NSUTF8StringEncoding];
@@ -175,7 +182,8 @@ static void renderFailed(void *userdata, uint64_t token, ghostty_render_presenta
 - (void)finish:(BOOL)passed reason:(NSString *)reason {
     if (self.finished) return;
     self.finished = YES;
-    printf("%s %s\n",passed ? "PASS" : "FAIL",reason.UTF8String);
+    printf("%s %s (PTY bytes=%lu, input=%d, frame=%d)\n",passed ? "PASS" : "FAIL",reason.UTF8String,
+           (unsigned long)self.output.length, self.inputSent, self.frameRequested);
     fflush(stdout);
     if (self.surface) {
         ghostty_surface_free(self.surface);
