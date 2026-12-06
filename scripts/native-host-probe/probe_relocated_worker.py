@@ -55,10 +55,21 @@ def package_fixture(source, helper):
     verify_code(source_plain)
 
     contents = helper / "Contents"
-    executable = contents / "MacOS" / "cmux-worker"
+    # Preserve the original basename: Xcode Debug trampolines refer to the
+    # matching sibling debug dylib by name.
+    executable = contents / "MacOS" / source.name
     plain = contents / "Resources" / "bin" / "cmux-paste-text-worker"
     executable.parent.mkdir(parents=True, exist_ok=False)
     shutil.copy2(source, executable)
+    # Debug builds may split the actual Swift code into a sibling dylib.
+    # Preserve the exact signed companions, not arbitrary executables.
+    for name in (source.name + ".debug.dylib", "__preview.dylib"):
+        companion = source.parent / name
+        if companion.exists():
+            verify_code(companion)
+            shutil.copy2(companion, executable.parent / name)
+            verify_code(executable.parent / name)
+            print("PASS preserved signed Debug companion: " + name, flush=True)
     # The current app target links executable-relative frameworks. Keep their
     # signed layout and relative symlinks rather than changing install names.
     shutil.copytree(source_contents / "Frameworks", contents / "Frameworks",
@@ -103,13 +114,18 @@ def main():
         raise SystemExit("usage: probe_relocated_worker.py <signed staged worker executable>")
     source = Path(sys.argv[1]).resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="cmux-native-worker-relocation-") as tmp:
-        root = Path(tmp)
+        # macOS /var and /private/var are aliases. Resolve both sides of
+        # containment comparisons, including the temporary root itself.
+        root = Path(tmp).resolve(strict=True)
         # No executable module or host app is created or registered by this probe.
         helper = root / "CmuxNative.bundle" / "Contents" / "Helpers" / "CmuxWorker.app"
         executable, plain = package_fixture(source, helper)
         check(executable.resolve().is_relative_to(root), "worker executable resolved inside disposable fixture")
         print("=== Relocated worker linked libraries ===", flush=True)
         run("/usr/bin/otool", "-L", str(executable))
+        debug_library = executable.with_name(executable.name + ".debug.dylib")
+        if debug_library.is_file():
+            run("/usr/bin/otool", "-L", str(debug_library))
         print("=== Worker protocol checks from relocated helper ===", flush=True)
         subprocess.run([sys.executable, str(Path(__file__).with_name("test_worker_executable.py")),
                         str(executable)], check=True, timeout=240)

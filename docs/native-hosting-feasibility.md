@@ -264,3 +264,18 @@ resources outside bin; size reduction and exact resource closure for full
 simulator/paste/render behavior remain open. No helper is installed or
 exported, no host module is registered, no production signing or entitlement
 change is made. A development-only ad-hoc signature is not release signing.
+
+
+### Relocation probe correction
+
+The Mac qualification at ec2ad8b2 compiled successfully, passed 16 static
+checks (Swift syntax skipped because no Swift changes), the original nine
+worker checks, executable-copy and bin inventory assertions, and strict
+relocated signature verification. The reload stopped after 56 seconds at
+our containment assertion, before relocated execution. Resolve the temporary
+root as well as the executable: on macOS /var aliases /private/var. The same
+log also exposes Xcode's split Debug executable (original basename, sibling
+.debug.dylib and __preview.dylib). Preserve the basename and signed sibling
+companions if present, verify each, and report the debug library dependencies
+alongside the executable's. Do not change install names, build flags, production
+layout or signing policy to get the probe to pass. No Swift changes.
