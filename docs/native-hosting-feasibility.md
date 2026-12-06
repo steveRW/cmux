@@ -59,3 +59,49 @@ host's executable. Audit all worker launchers, resource lookup, socket/CLI
 identity, defaults, global monitors, session shutdown and Xcode target linkage
 before sharing the actual existing window/workspace owner. Do not silently
 substitute this engine probe for the full original application.
+
+## First passing Mac result and remaining boundaries
+
+At 9d954809087069695e8f0c4cc46722c1ca00b8c9 the independent signed host
+reported RESULT: PASS: lazy load, 79 x 20 terminal, actual child startup and
+exact committed input, distinct PTY response, tokened Metal frame, surface
+cleanup and original host delegate/menu/window preservation. Both child
+markers were present. The short-lived child exit warning is consistent with
+the pinned Surface.zig childExited policy: Darwin short runtimes are treated
+as abnormal regardless of exit code because login-wrapper status detection is
+unreliable. The sandbox extension warning remains unexplained; do not infer
+clean child exit status or exact rendered text.
+
+The next observational fixture reports process-state differences before engine
+load, after loading the bundle, after surface initialization and after teardown:
+SIGPIPE disposition/flags, locale, descriptor limits, working directory and
+changed environment key names (not values). It does not restore globals,
+assert their isolation or qualify full CMux. Pinned Ghostty global.zig sets
+SIGPIPE to ignore, initializes locale and raises descriptor limits, and owns
+process-wide initialization state. CMux's GhosttyApp.initializeGhostty also
+mutates NO_COLOR and SHELL. These are not host-neutral by default.
+
+## Full application seam — preliminary source audit
+
+Reuse AppDelegate.createMainWindow (10689 ff. at the baseline), not a new
+terminal UI: it builds the original TabManager, ContentView environment,
+CmuxMainWindow, MainWindowHostingView, MainWindowController, and registers
+the real window context, persistence and close routing. It depends on the
+existing app composition, including socket reservation, settings, shared
+notification/configuration stores, cloud coordinator, and terminal controller.
+The AppDelegate object itself is not yet safe to instantiate in the host:
+its initializer and property initializers resolve Bundle.main identity,
+support paths, UserDefaults.standard and service owners; configure starts
+additional cloud/services work. cmuxApp.init performs migrations, process
+routing, environment and delegate setup; never invoke it wholesale in EP.
+
+The standalone CmuxMain.runStartup owns process policy and worker routing.
+CmuxWorkerEntrypoint dispatches paste, simulator, render and interpreter
+worker modes. TerminalPastePreparationWorkerClient's shared factory,
+RenderWorkerClient+ReexecSelf, InterpreterClient+ReexecSelf and
+SimulatorWorkerClientFactory default to Bundle.main.executableURL or argv[0].
+Existing executable-URL injection seams should be reused; the native module
+must target a dedicated signed CMux worker executable, never re-execute EP.
+No worker routing, user settings, production app, host or target changes in
+this observational checkpoint. Audit remaining call sites, composition,
+resources, window focus, process globals and termination before implementation.
