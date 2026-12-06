@@ -21,6 +21,7 @@ DERIVED_SET=0
 TAG=""
 LAUNCH=0
 BUILD_ONLY=0
+WORKER_ONLY_PROBE=0
 CMUX_DEBUG_LOG=""
 CMUX_DEV_PORT=""
 CMUX_DEV_PORT_END=""
@@ -908,6 +909,9 @@ Options:
   --build-only           Build and validate a tagged app without replacing or
                          stopping the running tagged app, daemon, or tag state.
                          Cannot be combined with --launch.
+  --worker-only-probe    Compile the worker-only entry variant and test its signed
+                         executable before build-only cleanup. Requires --build-only
+                         and --no-global-cli-links; never publishes an app.
   --prod-auth            Point this tagged Debug build at production Stack auth,
                          cmux APIs, and the production Iroh broker.
                          Without it, tagged builds use the shared dev backend, which
@@ -1278,6 +1282,10 @@ while [[ $# -gt 0 ]]; do
       BUILD_ONLY=1
       shift
       ;;
+    --worker-only-probe)
+      WORKER_ONLY_PROBE=1
+      shift
+      ;;
     --prod-auth)
       PROD_AUTH=1
       shift
@@ -1348,6 +1356,13 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "$WORKER_ONLY_PROBE" -eq 1 ]]; then
+  if [[ "$BUILD_ONLY" -ne 1 || "$NO_GLOBAL_CLI_LINKS" != "1" || "$PROD_AUTH" -eq 1 || -n "$AUTH_CREDENTIALS_FILE" || -n "$AUTH_PROFILE" ]]; then
+    echo "error: --worker-only-probe requires isolated --build-only --no-global-cli-links without auth overrides" >&2
+    exit 1
+  fi
+fi
 
 if [[ "$BUILD_ONLY" -eq 1 && "$LAUNCH" -eq 1 ]]; then
   echo "error: --build-only cannot be combined with --launch" >&2
@@ -1740,6 +1755,12 @@ if reload_skips_app_module_emission "$(selected_xcode_version)"; then
   # shellcheck disable=SC2016
   SWIFT_OTHER_FLAGS+=' $(CMUX_RELOAD_SWIFT_FLAGS_$(TARGET_NAME))'
   XCODEBUILD_ARGS+=(CMUX_RELOAD_SWIFT_FLAGS_cmux=-no-emit-module-separately)
+fi
+if [[ "$WORKER_ONLY_PROBE" -eq 1 ]]; then
+  # Only the existing cmux target gets the compile-time worker entry variant.
+  # shellcheck disable=SC2016
+  SWIFT_OTHER_FLAGS+=' $(CMUX_WORKER_PROBE_FLAGS_$(TARGET_NAME))'
+  XCODEBUILD_ARGS+=("CMUX_WORKER_PROBE_FLAGS_cmux=-D CMUX_WORKER_ONLY")
 fi
 if [[ "$SWIFT_OTHER_FLAGS" != '$(inherited)' ]]; then
   XCODEBUILD_ARGS+=("OTHER_SWIFT_FLAGS=$SWIFT_OTHER_FLAGS")
@@ -2144,6 +2165,11 @@ if ! /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-
     echo "error: codesign failed for $APP_PATH" >&2
     exit 1
   fi
+fi
+
+if [[ "$WORKER_ONLY_PROBE" -eq 1 ]]; then
+  echo "==> validating worker-only entry in the signed staged artifact"
+  python3 "$SCRIPT_DIR/native-host-probe/test_worker_executable.py" "$APP_PATH/Contents/MacOS/$APP_EXECUTABLE_NAME"
 fi
 
 TAG_LAUNCHD_LABEL=""

@@ -18,10 +18,23 @@ import SwiftUI
 enum CmuxMain {
     /// Raises inherited descriptor limits before receipt writing or worker routing.
     static func main() {
+#if CMUX_WORKER_ONLY
+        // This separately compiled executable is never an application launcher.
+        // Keep worker-local process policies, but do not run the GUI's startup,
+        // migrations, signing-secret preload, or app-host test setup.
+        fputs("CMUX_WORKER_ONLY_ENTRY_V1\n", stderr)
+        let worker = CmuxWorkerEntrypoint(arguments: CommandLine.arguments)
+        if worker.workerOnlyMode != nil {
+            installCrashOnExceptionsPolicy()
+            FileDescriptorLimitController().raiseSoftLimitIfNeeded()
+        }
+        worker.runWorkerOnly()
+#else
         // First: nothing may read preferences before an app-host test process
         // switches to its own domain.
         TestProcessDefaults.installIfHostingTests()
         runStartup()
+#endif
     }
 
     /// Runs the ordered startup steps shared by the process entry point and its

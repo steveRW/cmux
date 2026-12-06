@@ -153,3 +153,32 @@ remain the dispatch destinations. Three app-host regression tests cover
 selection, ambiguity rejection, and unchanged standalone precedence/paste
 arguments. This commit does not yet build or install a helper, alter host
 process settings, or change CmuxMain's standalone startup sequence.
+
+## Dedicated worker executable build variant
+
+At 1041c1a2 all 17 static checks and tagged standalone build-only validation
+passed on the Mac (124 seconds, no running application/tag changes). The
+three app-host selection tests remain unexecuted.
+
+The existing app target now has an explicit CMUX_WORKER_ONLY compile-time
+entry. It retains the worker process's descriptor and AppKit exception
+policy, bypasses ordinary GUI composition, and calls the nonreturning
+worker-only router. No argument can select normal GUI startup in this variant.
+The standalone compilation path is unchanged. The build-only development
+option --worker-only-probe selects that variant only for the cmux target,
+uses the normal tagged staging and signing flow, verifies the actual
+executable and runs its worker entry probe before cleanup. The first
+invocation uses the real interpreter mode and checks a worker-only stderr
+marker before trying malformed modes; verifies framed interpreter output,
+invalid selection status, paste request rejection/ready byte and renderer
+EOF. It does not access the personal clipboard or launch a simulator.
+The explicit factory is also passed through CustomSidebarSurface, preserving
+the default for existing standalone callers. Hosted application composition
+must supply the real worker URL at the app-owned call sites.
+
+This uses the same source graph to avoid duplicating the worker implementations
+or immediately splitting the tightly coupled paste planner into another target.
+The probe variant is a development executable, not the final packaged helper;
+production helper packaging/resource paths, signing, simulator/actual paste
+and render behavior and hosted composition remain open. No EP process policy
+or native module catalog changes.

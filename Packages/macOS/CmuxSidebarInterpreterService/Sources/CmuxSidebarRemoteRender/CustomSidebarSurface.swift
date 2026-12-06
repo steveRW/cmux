@@ -26,6 +26,7 @@ public struct CustomSidebarSurface: View {
     private let dispatch: SidebarActionDispatch
     private let contentInsets: CustomSidebarContentInsets
     private let rendersInProcess: Bool
+    private let makeClient: @MainActor (String) -> RenderWorkerClient
     @Binding private var client: RenderWorkerClient?
 
     /// Creates the surface.
@@ -40,6 +41,8 @@ public struct CustomSidebarSurface: View {
     ///   - client: Window-owned worker client storage for the remote lane,
     ///     so provider switches reuse the live worker instead of paying a
     ///     spawn-and-handshake blank frame (see ``RemoteCustomSidebarHost``).
+    ///   - makeClient: The owning application's worker factory for the remote
+    ///     lane. Standalone callers retain the original self-reexecution path.
     public init(
         fileURL: URL,
         sourceOverride: String? = nil,
@@ -47,7 +50,10 @@ public struct CustomSidebarSurface: View {
         dispatch: SidebarActionDispatch,
         contentInsets: CustomSidebarContentInsets = .zero,
         rendersInProcess: Bool = true,
-        client: Binding<RenderWorkerClient?>
+        client: Binding<RenderWorkerClient?>,
+        makeClient: @escaping @MainActor (String) -> RenderWorkerClient = {
+            RenderWorkerClient.reexecingCurrentBinary(sourceKey: $0)
+        }
     ) {
         self.fileURL = fileURL
         self.sourceOverride = sourceOverride
@@ -56,6 +62,7 @@ public struct CustomSidebarSurface: View {
         self.contentInsets = contentInsets
         self.rendersInProcess = rendersInProcess
         self._client = client
+        self.makeClient = makeClient
     }
 
     public var body: some View {
@@ -80,7 +87,8 @@ public struct CustomSidebarSurface: View {
                 dataContext: dataContext,
                 dispatch: dispatch,
                 contentInsets: contentInsets,
-                client: $client
+                client: $client,
+                makeClient: makeClient
             )
         }
     }
