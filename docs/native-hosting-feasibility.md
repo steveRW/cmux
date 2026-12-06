@@ -207,3 +207,29 @@ and preparation must also resolve the existing plain-text helper. Simulator
 creation and restore route through Workspace+SimulatorPane and the existing
 SimulatorPanel factory. Audit their owner initialization order and ownership
 scope before moving these seams; do not fall back to the host executable.
+
+## Simulator and paste worker composition preparation
+
+At 32cf372a the Mac passed 17/17 static checks and the warm standalone
+build-only in 305 seconds; all three sidebar call sites forwarded to the
+window-owned factory. No actual sidebar mount or app-host test was run.
+
+Use the same immutable worker executable URL for sidebar and simulator
+clients. The existing TabManager passes it through all four workspace
+construction paths (normal creation, detached-surface workspace, restoration
+and restore fallback); Workspace preserves the value through detach/attach.
+Both existing simulator panel creation paths supply it to the original
+SimulatorPanel factory. The existing location and camera cleanup ownership
+scopes, injected test clients, restart behavior and standalone defaults are
+retained. No new worker, simulator API, or runtime ownership policy.
+
+Extract the existing pasteboard and image preparation construction into
+explicit-URL factory methods on their existing GhosttyApp composition owner.
+Standalone still constructs the same one shared pasteboard service, retains
+the preparation lane, prewarmed plain-text helper, request deadlines, cleanup
+and full-worker fallback behavior, and uses its original bundle paths. These
+methods are preparation for hosted composition, not permission to create a
+second clipboard service; the hosted path must wire the single shared owner
+before any consumers and must not fall back to the host executable. The
+existing static accesses remain until that composition is safely established.
+Native compile and actual simulator/paste behavior remain unqualified.

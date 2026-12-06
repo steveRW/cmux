@@ -86,21 +86,24 @@ final class SimulatorPanel: Panel {
         preferredRuntimeIdentifier: String? = nil,
         preferredDeviceTypeIdentifier: String? = nil,
         requiresExplicitDeviceSelection: Bool = false,
-        clientFactory: @escaping @MainActor () -> any SimulatorPaneClient = {
+        workerExecutableURL: URL? = nil,
+        clientFactory: (@MainActor () -> any SimulatorPaneClient)? = nil
+    ) {
+        let resolvedClientFactory: @MainActor () -> any SimulatorPaneClient = clientFactory ?? {
             SimulatorWorkerClientFactory(
+                executableURL: workerExecutableURL,
                 locationOwnershipScope: TerminalController.shared.simulatorLocationOwnershipScope,
                 cameraCleanupOwnershipScope:
                     TerminalController.shared.simulatorCameraCleanupOwnershipScope
             ).makeClient()
         }
-    ) {
-        self.clientFactory = clientFactory
+        self.clientFactory = resolvedClientFactory
         self.preferredDeviceID = preferredDeviceID
         self.preferredRuntimeIdentifier = preferredRuntimeIdentifier
         self.preferredDeviceTypeIdentifier = preferredDeviceTypeIdentifier
         self.requiresExplicitDeviceSelection = requiresExplicitDeviceSelection
         coordinator = SimulatorPaneCoordinator(
-            client: clientFactory(),
+            client: resolvedClientFactory(),
             preferredDeviceID: preferredDeviceID,
             preferredRuntimeIdentifier: preferredRuntimeIdentifier,
             preferredDeviceTypeIdentifier: preferredDeviceTypeIdentifier,

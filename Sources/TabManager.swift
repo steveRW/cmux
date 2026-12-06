@@ -485,12 +485,12 @@ class TabManager: ObservableObject {
     private let defaultWorkspaceWorkingDirectoryProvider: () -> String
     private let ghosttyWorkingDirectoryInheritanceProvider: () -> GhosttyWorkingDirectoryInheritance
     let workspaceCustomizationStore: WorkspaceCustomizationStore
-    /// Worker identity supplied by this window's composition owner.
-    let sidebarRenderWorkerExecutableURL: URL
+    /// Worker executable identity supplied by this window's composition owner.
+    let workerExecutableURL: URL
 
     func makeCustomSidebarRenderWorker(sourceKey: String) -> RenderWorkerClient {
         RenderWorkerClient.worker(
-            executableURL: sidebarRenderWorkerExecutableURL,
+            executableURL: workerExecutableURL,
             sourceKey: sourceKey
         )
     }
@@ -625,12 +625,12 @@ class TabManager: ObservableObject {
         fileContentChangeCoordinator: FileContentChangeCoordinator? = nil,
         cloudWorkspaceSelection: CloudWorkspaceSelectionState? = nil,
         sshClipboardWriteTrustStore: SSHClipboardWriteTrustStore? = nil,
-        sidebarRenderWorkerExecutableURL: URL = Bundle.main.executableURL
+        workerExecutableURL: URL = Bundle.main.executableURL
             ?? URL(fileURLWithPath: CommandLine.arguments[0])
     ) {
         let tabDragTransferRegistry = tabDragTransferRegistry ?? TabDragTransferRegistry()
         self.managedDevicePolicy = managedDevicePolicy
-        self.sidebarRenderWorkerExecutableURL = sidebarRenderWorkerExecutableURL
+        self.workerExecutableURL = workerExecutableURL
         self.sshClipboardWriteTrustStore = sshClipboardWriteTrustStore ?? SSHClipboardWriteTrustStore(defaults: .standard)
         self.cloudWorkspaceSelection = cloudWorkspaceSelection ?? CloudWorkspaceSelectionState(scopeProvider: { nil })
         self.settings = settings
@@ -1251,7 +1251,8 @@ class TabManager: ObservableObject {
             closeTabWarningDefaults: closeTabWarningDefaults,
             agentChatResumeIntentRecorder: agentChatResumeIntentRecorder,
             fileContentChangeCoordinator: fileContentChangeCoordinator,
-            nativeSSHConnectionBroker: nativeSSHConnectionBroker
+            nativeSSHConnectionBroker: nativeSSHConnectionBroker,
+            workerExecutableURL: workerExecutableURL
         )
     }
 
@@ -1274,7 +1275,8 @@ class TabManager: ObservableObject {
             initialDetachedSurface: detachedSurface,
             agentChatResumeIntentRecorder: agentChatResumeIntentRecorder,
             fileContentChangeCoordinator: fileContentChangeCoordinator,
-            nativeSSHConnectionBroker: nativeSSHConnectionBroker
+            nativeSSHConnectionBroker: nativeSSHConnectionBroker,
+            workerExecutableURL: workerExecutableURL
         )
     }
 
@@ -7269,7 +7271,8 @@ extension TabManager {
                 closeTabWarningDefaults: closeTabWarningDefaults,
                 agentChatResumeIntentRecorder: agentChatResumeIntentRecorder,
                 fileContentChangeCoordinator: fileContentChangeCoordinator,
-                nativeSSHConnectionBroker: nativeSSHConnectionBroker
+                nativeSSHConnectionBroker: nativeSSHConnectionBroker,
+                workerExecutableURL: workerExecutableURL
             )
             workspace.owningTabManager = self
             let restoredPanelIds = workspace.restoreSessionSnapshot(
@@ -7306,7 +7309,8 @@ extension TabManager {
                 closeTabWarningDefaults: closeTabWarningDefaults,
                 agentChatResumeIntentRecorder: agentChatResumeIntentRecorder,
                 fileContentChangeCoordinator: fileContentChangeCoordinator,
-                nativeSSHConnectionBroker: nativeSSHConnectionBroker
+                nativeSSHConnectionBroker: nativeSSHConnectionBroker,
+                workerExecutableURL: workerExecutableURL
             )
             fallback.owningTabManager = self
             wireClosedBrowserTracking(for: fallback)

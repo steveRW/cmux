@@ -264,17 +264,53 @@ class GhosttyApp {
 
     /// The process-wide pasteboard service (was the `GhosttyPasteboardHelper`
     /// namespace enum).
-    static let terminalPasteboard = TerminalPasteboardService(
-        previousContentsCapture: { request in
-            do {
-                return try await TerminalPastePreparationWorkerClient
-                    .snapshottingWithCurrentBinary()
-                    .captureSnapshot(request)
-            } catch {
-                return nil
-            }
-        }
+    static let terminalPasteboard = makeTerminalPasteboard(
+        workerExecutableURL: Bundle.main.executableURL
+            ?? URL(fileURLWithPath: CommandLine.arguments[0])
     )
+
+    /// Constructs the existing single pasteboard service with an explicitly
+    /// selected snapshot worker. The composition owner must share this instance
+    /// with all of its pasteboard consumers.
+    static func makeTerminalPasteboard(workerExecutableURL: URL) -> TerminalPasteboardService {
+        TerminalPasteboardService(
+            previousContentsCapture: { request in
+                do {
+                    return try await TerminalPastePreparationWorkerClient
+                        .snapshotting(executableURL: workerExecutableURL)
+                        .captureSnapshot(request)
+                } catch {
+                    return nil
+                }
+            }
+        )
+    }
+
+    /// Constructs the existing preparation lane with the same pasteboard
+    /// service and the owning application's full and plain-text worker paths.
+    static func makeTerminalImageTransferPreparation(
+        pasteboardService: TerminalPasteboardService,
+        workerExecutableURL: URL,
+        plainTextExecutableURL: URL?
+    ) -> TerminalImageTransferPreparationService {
+        let client = TerminalPastePreparationWorkerClient(
+            executableURL: workerExecutableURL,
+            pasteboardService: pasteboardService,
+            plainTextExecutableURL: plainTextExecutableURL,
+            prewarmPlainTextWorker: true
+        )
+        return TerminalImageTransferPreparationService(
+            operation: { request in
+                try await client.prepare(request)
+            },
+            cleanup: { result in
+                result.cleanupTransferredTemporaryFiles(using: pasteboardService)
+            },
+            fastOperation: { request in
+                try await client.prepareFastPath(request)
+            }
+        )
+    }
 
     /// The process-wide per-surface "output since last scrollback checkpoint"
     /// flags. The PTY tee bridge sets them; the app delegate's checkpoint
@@ -306,21 +342,15 @@ class GhosttyApp {
         registry: GhosttyApp.terminalSurfaceRegistry,
         engine: GhosttyApp.shared,
         viewProvider: {
-            let pasteboardService = GhosttyApp.terminalPasteboard
-            let client = TerminalPastePreparationWorkerClient
-                .reexecingCurrentBinary(pasteboardService: pasteboardService)
-            let preparationService = TerminalImageTransferPreparationService(
-                operation: { request in
-                    return try await client.prepare(request)
-                },
-                cleanup: { result in
-                    result.cleanupTransferredTemporaryFiles(
-                        using: pasteboardService
-                    )
-                },
-                fastOperation: { request in
-                    try await client.prepareFastPath(request)
-                }
+            let preparationService = GhosttyApp.makeTerminalImageTransferPreparation(
+                pasteboardService: GhosttyApp.terminalPasteboard,
+                workerExecutableURL: Bundle.main.executableURL
+                    ?? URL(fileURLWithPath: CommandLine.arguments[0]),
+                plainTextExecutableURL: Bundle.main.url(
+                    forResource: "cmux-paste-text-worker",
+                    withExtension: nil,
+                    subdirectory: "bin"
+                )
             )
             return TerminalSurfaceViewFactory(
                 imageTransferPreparation: preparationService,

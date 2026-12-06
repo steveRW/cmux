@@ -4,6 +4,36 @@ import Testing
 @testable import CmuxSimulator
 
 extension SimulatorWorkerClientTests {
+    @Test("Explicit worker factory launches its selected executable with the simulator mode")
+    func explicitWorkerExecutableLaunchesSelectedBinary() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-explicit-worker-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let executable = directory.appendingPathComponent("fixture-worker")
+        let marker = directory.appendingPathComponent("mode")
+        let script = """
+        #!/bin/sh
+        printf '%s' "$1" > "$(dirname "$0")/mode"
+        exec /bin/cat >/dev/null
+        """
+        try Data(script.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let client = SimulatorWorkerClientFactory(executableURL: executable)
+            .makeClient(ackTimeout: .seconds(10), simulatorControl: TestSimulatorControl())
+        await client.send(.releaseInputs)
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        var observed: String?
+        while clock.now < deadline {
+            observed = try? String(contentsOf: marker, encoding: .utf8)
+            if observed == SimulatorWorkerClient.workerModeArgument { break }
+            try? await clock.sleep(for: .milliseconds(10))
+        }
+        await client.stop()
+        #expect(observed == SimulatorWorkerClient.workerModeArgument)
+    }
+
     @Test("Correlated timeouts terminate each generation, restart once, then trip the fuse")
     func correlatedTimeoutRecoveryAndFuse() async throws {
         let launcher = TestWorkerLauncher()

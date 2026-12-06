@@ -57,7 +57,8 @@ extension Workspace {
             preferredDeviceID: preferredDeviceID,
             preferredRuntimeIdentifier: preferredRuntimeIdentifier,
             preferredDeviceTypeIdentifier: preferredDeviceTypeIdentifier,
-            requiresExplicitDeviceSelection: restoringSession && preferredDeviceID == nil
+            requiresExplicitDeviceSelection: restoringSession && preferredDeviceID == nil,
+            workerExecutableURL: workerExecutableURL
         )
         panels[panel.id] = panel
         panelTitles[panel.id] = panel.displayTitle
@@ -133,7 +134,8 @@ extension Workspace {
         let panel = SimulatorPanel(
             preferredDeviceID: preferredDeviceID,
             preferredRuntimeIdentifier: preferredRuntimeIdentifier,
-            preferredDeviceTypeIdentifier: preferredDeviceTypeIdentifier
+            preferredDeviceTypeIdentifier: preferredDeviceTypeIdentifier,
+            workerExecutableURL: workerExecutableURL
         )
         panels[panel.id] = panel
         panelTitles[panel.id] = panel.displayTitle
