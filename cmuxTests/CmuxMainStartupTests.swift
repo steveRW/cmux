@@ -9,6 +9,51 @@ import Testing
 
 @Suite(.serialized)
 struct CmuxMainStartupTests {
+    @Test
+    func dedicatedWorkerAcceptsEachExistingMode() {
+        let flags: [(String, CmuxWorkerEntrypoint.Mode)] = [
+            ("--cmux-paste-preparation-worker", .paste),
+            ("--cmux-simulator-worker", .simulator),
+            ("--cmux-sidebar-render-worker", .render),
+            ("--cmux-sidebar-interpreter-worker", .interpreter),
+        ]
+        for (flag, expected) in flags {
+            let router = CmuxWorkerEntrypoint(arguments: ["worker", flag])
+            #expect(router.workerOnlyMode == expected)
+            #expect(router.standaloneMode == expected)
+        }
+    }
+
+    @Test
+    func dedicatedWorkerRejectsMissingUnknownOrAmbiguousModes() {
+        let invalid: [[String]] = [
+            ["worker"],
+            ["worker", "--not-a-worker"],
+            ["--cmux-sidebar-render-worker"],
+            ["worker", "--cmux-sidebar-render-worker", "--cmux-simulator-worker"],
+            ["worker", "--cmux-sidebar-render-worker", "--cmux-sidebar-render-worker"],
+        ]
+        for arguments in invalid {
+            #expect(CmuxWorkerEntrypoint(arguments: arguments).workerOnlyMode == nil)
+        }
+    }
+
+    @Test
+    func standaloneWorkerPrecedenceAndPasteArgumentsArePreserved() {
+        let ambiguous = CmuxWorkerEntrypoint(arguments: [
+            "cmux", "--cmux-sidebar-render-worker", "--cmux-paste-preparation-worker",
+        ])
+        #expect(ambiguous.standaloneMode == .paste)
+        #expect(ambiguous.workerOnlyMode == nil)
+
+        let paste = CmuxWorkerEntrypoint(arguments: [
+            "worker", "--cmux-paste-preparation-worker",
+            "--cmux-paste-preparation-working-directory", "/tmp/fixture",
+        ])
+        #expect(paste.workerOnlyMode == .paste)
+        #expect(CmuxWorkerEntrypoint(arguments: ["cmux"]).standaloneMode == nil)
+    }
+
     /// Verifies the policy helper defaults to fatal while preserving overrides.
     @Test
     func exceptionCrashPolicyDefaultsToFatalAndPreservesExplicitOverrides() throws {

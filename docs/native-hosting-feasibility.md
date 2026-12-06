@@ -134,3 +134,22 @@ signed worker executable and plain-text helper paths to every caller. Do not
 fall back to the host's main executable in the hosted configuration. Other
 main-binary assumptions (crash breadcrumbs, terminal identity, remote session
 build information) require distinct identity/resource review.
+
+## Worker routing qualification and dedicated entry contract
+
+At 9c9aa4c1 the Mac static preflight passed all 17 checks, including syntax
+parsing six Swift files. The two existing fixture products built and Swift
+Testing executed both new explicit-worker tests successfully (2/2). This
+qualifies the explicit interpreter/render client interface, not the eventual
+native module's helper binary or its paste and simulator paths.
+
+The next change centralizes worker selection in the existing
+CmuxWorkerEntrypoint. The standalone path retains the original precedence and
+no-worker return. The future dedicated helper has a non-returning entry:
+exactly one recognized mode flag (excluding argv[0]) is required; missing,
+unknown-only, duplicate, and conflicting worker modes exit with usage status
+64 instead of falling through to app launch. All four existing worker loops
+remain the dispatch destinations. Three app-host regression tests cover
+selection, ambiguity rejection, and unchanged standalone precedence/paste
+arguments. This commit does not yet build or install a helper, alter host
+process settings, or change CmuxMain's standalone startup sequence.
