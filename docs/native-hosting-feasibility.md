@@ -279,3 +279,25 @@ log also exposes Xcode's split Debug executable (original basename, sibling
 companions if present, verify each, and report the debug library dependencies
 alongside the executable's. Do not change install names, build flags, production
 layout or signing policy to get the probe to pass. No Swift changes.
+
+
+## Original application-image load feasibility
+
+At 488d743f the Mac passed the signed original and relocated worker probes
+(9/9 each), both signed Debug companions and all packaging checks, plain-text
+missing-mode rejection, and clean tagged build-only completion in 69 seconds.
+No real simulator or full clipboard/render operation has been qualified.
+
+The next development-only probe uses the already compiled worker-variant Debug
+image, which contains the original full application source graph. Copy its
+signed debug dylib to a disposable native bundle and use an independent AppKit
+host with the existing framework closure. The host loads via NSBundle, checks
+registered original AppDelegate and CmuxMainWindow classes, and checks its own
+delegate, menu, window inventory and activation policy remain unchanged. Report
+newly loaded images and reject non-system images outside the disposable host.
+Do not call main, initialize the original app delegate, launch a CMux window,
+start any workers or unload the image. Use an isolated child environment and
+clean up the fixture. The existing Debug image is a feasibility input, not a
+production module target, principal ABI, approved resource layout or hosted
+startup implementation. Actual app-level composition, scoped storage, worker
+ownership, and final signing remain open. EP remains untouched.
