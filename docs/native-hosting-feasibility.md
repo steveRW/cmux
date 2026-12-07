@@ -451,3 +451,37 @@ properties, defaults, file locations, CLI discovery, socket transport state,
 SwiftUI preferences, auth and app-wide hooks remain to be scoped. The
 standalone test defaults swizzle must never be used by the hosted module.
 Native qualification pending.
+
+
+## Detached original delegate construction
+
+The delegate has an explicit detached-module construction mode, which is
+not a production principal or an activated application. In that mode the
+original delegate does not install itself as AppDelegate.shared, attach
+itself as surface route retirer, capture the standalone session launch
+sentinel, start the process hang monitor or AgentChatThemeSync, construct
+its standalone sudo broker, or allocate its process-forcing termination
+watchdog. Process callbacks (launch, reopen, activation, unhide, Dock,
+external URLs, quit, teardown and updater relaunch) and the original
+standalone configure path refuse or return without running standalone
+services. Quit reply and destructive asynchronous standalone cleanup paths
+are independently guarded. The original delegate's SSH clipboard trust and
+cloud banner store use the explicitly supplied preferences suite.
+
+The focused existing app-host test now constructs the detached original
+delegate and checks the application delegate, menu, activation policy,
+window identities, shared CMux delegate and standard defaults identity
+remain unchanged. It also exercises the detached quit/reopen/Dock/launch
+callbacks and writes an owner-only banner dismissal, in addition to actual
+session recovery and live socket resolution. This does not prove that every
+eager original service or later window path is safe in an arbitrary host;
+those remain unqualified. No hosted activation API is provided yet.
+
+Termination design constraint: the host's existing prepare/validate/commit
+protocol requires all approvals and final readiness checks before commit.
+CMux's standalone terminate-later path detaches and can kill remote tmux
+sessions, rolls back simulator state, saves the final session, terminates
+agents, drains persistence and can veto on cleanup failure. Do not call
+that path during hosted prepare, or arm the standalone force-exit watchdog.
+A scoped module teardown path must preserve the host's veto contract and
+address asynchronous cleanup without changing shared host policy implicitly.

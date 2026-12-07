@@ -561,6 +561,17 @@ final class CmuxMainThreadTurnProfiler {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSMenuItemValidation, NSMenuDelegate, CmuxConfigStoreReloadEnvironment {
     nonisolated(unsafe) static var shared: AppDelegate?
+
+    /// An application delegate can be constructed before the module owner
+    /// attaches it. Only the standalone application owns NSApplication's
+    /// process lifecycle. Detached composition is deliberately not activation.
+    enum LifecycleOwnership: Equatable {
+        case standalone
+        case detachedModule
+    }
+
+    let lifecycleOwnership: LifecycleOwnership
+    var ownsStandaloneProcessLifecycle: Bool { lifecycleOwnership == .standalone }
     let cloudBannerDismissalStore: CloudBannerDismissalStore
     /// Composition-root owner for the persisted per-SSH-machine clipboard-write policy.
     let sshClipboardWriteTrustStore: SSHClipboardWriteTrustStore
@@ -1419,7 +1430,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var terminateOwnedCleanupTask: Task<Void, Never>?
     private var terminateCleanupWatchdogTask: Task<Void, Never>?
     /// Force-exits if AppKit's terminate gauntlet wedges (#6758).
-    private let terminationWatchdog = TerminationWatchdog()
+    private let terminationWatchdog: TerminationWatchdog?
     private var activeQuitConfirmationAlertPresenter: QuitConfirmationAlertPresenter?
     private var activeQuitConfirmationOwnsTerminateRequest = false
     private var didInstallLifecycleSnapshotObservers = false
@@ -1445,7 +1456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var didDisableSuddenTermination = false
     /// Owns the per-window command-palette state.
     let commandPaletteWindowStore = CommandPaletteWindowStore()
-    private let mainThreadHangWatchdog: MainThreadHangWatchdog
+    private let mainThreadHangWatchdog: MainThreadHangWatchdog?
 
     var updateViewModel: UpdateStateModel {
         updateController.model
@@ -1520,20 +1531,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         )
     }
 
-    /// Explicit session and socket dependencies, with the original standalone
-    /// lifecycle unchanged. This is not a hosted application entry point.
+    /// Explicit session and socket dependencies. A detached module owner
+    /// has no process callbacks, watchdogs, sudo broker, or shared delegate
+    /// registration until a separately qualified composition path attaches it.
     init(
         sessionSnapshotStore: any SessionSnapshotStoring<AppSessionSnapshot>,
         sessionDefaults: UserDefaults,
-        socketConfigurationProvider: @escaping () -> SocketControlServerConfiguration
+        socketConfigurationProvider: @escaping () -> SocketControlServerConfiguration,
+        lifecycleOwnership: LifecycleOwnership = .standalone
     ) {
         self.sessionSnapshotStore = sessionSnapshotStore
         self.sessionDefaults = sessionDefaults
         self.socketConfigurationProvider = socketConfigurationProvider
-        cloudBannerDismissalStore = CloudBannerDismissalStore(defaults: .standard)
-        sshClipboardWriteTrustStore = SSHClipboardWriteTrustStore(defaults: .standard)
+        self.lifecycleOwnership = lifecycleOwnership
+        terminationWatchdog = lifecycleOwnership == .standalone ? TerminationWatchdog() : nil
+        cloudBannerDismissalStore = CloudBannerDismissalStore(defaults: sessionDefaults)
+        sshClipboardWriteTrustStore = SSHClipboardWriteTrustStore(defaults: sessionDefaults)
         let fileManager = FileManager.default
-        if let bundleIdentifier = Bundle.main.bundleIdentifier,
+        if lifecycleOwnership == .standalone,
+           let bundleIdentifier = Bundle.main.bundleIdentifier,
            !bundleIdentifier.isEmpty,
            let applicationSupportDirectory = fileManager.urls(
                for: .applicationSupportDirectory,
@@ -1557,58 +1573,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         } else {
             sudoApprovalCoordinator = nil
         }
-        let hangDirectory = fileManager.urls(
-            for: .libraryDirectory,
-            in: .userDomainMask
-        ).first?
-            .appendingPathComponent("Logs", isDirectory: true)
-            .appendingPathComponent("cmux", isDirectory: true)
-            .appendingPathComponent("hangs", isDirectory: true)
-        let captureStore = hangDirectory.map {
-            MainThreadHangCaptureStore(
-                directory: $0,
-                maximumCaptureCount: 8,
-                fileManager: fileManager
-            )
-        }
-        let sampleRunner = MainThreadHangSampleRunner(
-            executableURL: URL(fileURLWithPath: "/usr/bin/sample")
-        )
-        let processIdentifier = ProcessInfo.processInfo.processIdentifier
-        let appVersion = Bundle.main.object(
-            forInfoDictionaryKey: "CFBundleShortVersionString"
-        ) as? String ?? "unknown"
-        let appBuild = Bundle.main.object(
-            forInfoDictionaryKey: "CFBundleVersion"
-        ) as? String ?? "unknown"
-        mainThreadHangWatchdog = MainThreadHangWatchdog(
-            uptime: { ProcessInfo.processInfo.systemUptime },
-            date: { .now },
-            capture: { capturedAt, stallDuration in
-                guard let captureStore,
-                      let paths = captureStore.prepareCapture(
-                          capturedAt: capturedAt,
-                          processIdentifier: processIdentifier,
-                          stallDuration: stallDuration,
-                          appVersion: appVersion,
-                          appBuild: appBuild
-                      ) else {
-                    return
-                }
-                sampleRunner.startSample(
-                    processIdentifier: processIdentifier,
-                    sampleURL: paths.sampleURL,
-                    onCompletion: {
-                        captureStore.secureCompletedSample(at: paths.sampleURL)
-                    },
-                    onFailure: { error in
-                        captureStore.appendSampleLaunchError(error, to: paths.metadataURL)
-                    }
+        if lifecycleOwnership == .standalone {
+            let hangDirectory = fileManager.urls(
+                for: .libraryDirectory,
+                in: .userDomainMask
+            ).first?
+                .appendingPathComponent("Logs", isDirectory: true)
+                .appendingPathComponent("cmux", isDirectory: true)
+                .appendingPathComponent("hangs", isDirectory: true)
+            let captureStore = hangDirectory.map {
+                MainThreadHangCaptureStore(
+                    directory: $0,
+                    maximumCaptureCount: 8,
+                    fileManager: fileManager
                 )
             }
-        )
+            let sampleRunner = MainThreadHangSampleRunner(
+                executableURL: URL(fileURLWithPath: "/usr/bin/sample")
+            )
+            let processIdentifier = ProcessInfo.processInfo.processIdentifier
+            let appVersion = Bundle.main.object(
+                forInfoDictionaryKey: "CFBundleShortVersionString"
+            ) as? String ?? "unknown"
+            let appBuild = Bundle.main.object(
+                forInfoDictionaryKey: "CFBundleVersion"
+            ) as? String ?? "unknown"
+            mainThreadHangWatchdog = MainThreadHangWatchdog(
+                uptime: { ProcessInfo.processInfo.systemUptime },
+                date: { .now },
+                capture: { capturedAt, stallDuration in
+                    guard let captureStore,
+                          let paths = captureStore.prepareCapture(
+                              capturedAt: capturedAt,
+                              processIdentifier: processIdentifier,
+                              stallDuration: stallDuration,
+                              appVersion: appVersion,
+                              appBuild: appBuild
+                          ) else {
+                        return
+                    }
+                    sampleRunner.startSample(
+                        processIdentifier: processIdentifier,
+                        sampleURL: paths.sampleURL,
+                        onCompletion: {
+                            captureStore.secureCompletedSample(at: paths.sampleURL)
+                        },
+                        onFailure: { error in
+                            captureStore.appendSampleLaunchError(error, to: paths.metadataURL)
+                        }
+                    )
+                }
+            )
+        } else {
+            mainThreadHangWatchdog = nil
+        }
         super.init()
-        startStandaloneDelegateLifecycle()
+        if ownsStandaloneProcessLifecycle {
+            startStandaloneDelegateLifecycle()
+        }
     }
 
     /// Standalone process startup. Do not call this from a future hosted owner.
@@ -1618,7 +1640,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // delegate lifecycles that bypass the normal SwiftUI path.
         captureSessionLaunchStateIfNeeded()
         Self.shared = self
-        mainThreadHangWatchdog.start()
+        mainThreadHangWatchdog?.start()
         AgentChatThemeSync.start()
         // Inverts the surface registry's legacy AppDelegate.shared reach-up:
         // the registry asks this delegate (via MainWindowRouteRetiring) to
@@ -1654,6 +1676,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
+        guard ownsStandaloneProcessLifecycle else { return }
         #if DEBUG
         AuthDebugLog().log("auth.openURLs.received count=\(urls.count) summaries=\(urls.map(Self.authURLDebugSummary).joined(separator: "|"))")
         #endif
@@ -1707,6 +1730,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard ownsStandaloneProcessLifecycle else { return false }
         if hasVisibleMainTerminalWindow() {
             _ = synchronizeActiveMainWindowContext(preferredWindow: NSApp.keyWindow ?? NSApp.mainWindow)
             return true
@@ -1722,6 +1746,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard ownsStandaloneProcessLifecycle else { return }
         // Start the one browser-availability watcher before any gated view or
         // menu mounts: it is lazy, and its consumers only observe its
         // notification, so nothing else would bring it up (#10866).
@@ -2198,9 +2223,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 #endif
 
-    func applicationWillBecomeActive(_ notification: Notification) { if !hasVisibleMainTerminalWindow() { _ = mainWindowVisibilityController.orderFrontApplicationWindowsBeforeActivation(windows: mainWindowsForVisibilityController(), reason: .applicationWillBecomeActive) } }
+    func applicationWillBecomeActive(_ notification: Notification) {
+        guard ownsStandaloneProcessLifecycle else { return }
+        if !hasVisibleMainTerminalWindow() {
+            _ = mainWindowVisibilityController.orderFrontApplicationWindowsBeforeActivation(
+                windows: mainWindowsForVisibilityController(), reason: .applicationWillBecomeActive
+            )
+        }
+    }
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        guard ownsStandaloneProcessLifecycle else { return }
         PortScanner.shared.setTrackedAgentScanningPaused(false)
         let activationWindows = mainWindowsForVisibilityController()
         if mainWindowVisibilityController.finishPendingApplicationActivationRestore(windows: activationWindows, reason: .applicationDidBecomeActive) == nil, !hasVisibleMainTerminalWindow() {
@@ -2248,6 +2281,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Sole caller of `NSApp.reply(toApplicationShouldTerminate:)`.
     private func replyToTerminateOnce(_ shouldTerminate: Bool) {
+        guard ownsStandaloneProcessLifecycle else { return }
         guard !didReplyToTerminate else { return }
         didReplyToTerminate = true
         NSApp.reply(toApplicationShouldTerminate: shouldTerminate)
@@ -2266,6 +2300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func deferTerminateForOwnedCleanupAndFreshSnapshot(reason: String) -> Bool {
+        guard ownsStandaloneProcessLifecycle else { return false }
         let markedForKill = remoteTmuxController.windowsMarkedForKillOnClose()
         let simulatorCleanupTasks = SimulatorPanel.beginApplicationTerminationCleanup()
         let hasSudoApprovalRuntime = sudoApprovalCoordinator?.requiresShutdown == true
@@ -2353,7 +2388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 }
                 guard !Task.isCancelled else { return }
                 await CloudNotificationSyncHub.shared.persistenceStore.drain()
-                self.terminationWatchdog.arm()
+                self.terminationWatchdog?.arm()
                 self.replyToTerminateOnce(true)
             }
             terminateOwnedCleanupTask = cleanupTask
@@ -2382,7 +2417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 try? await ContinuousClock().sleep(for: cleanupDeadline)
                 guard !Task.isCancelled else { return }
                 if self.terminateCleanupPhase == .agentTermination {
-                    self.terminationWatchdog.arm()
+                    self.terminationWatchdog?.arm()
                     await cleanupTask.value
                     return
                 }
@@ -2399,7 +2434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                         )
                         ClosedItemHistoryStore.shared.flushPendingSaves()
                     }
-                    self.terminationWatchdog.arm()
+                    self.terminationWatchdog?.arm()
                     self.replyToTerminateOnce(true)
                     return
                 }
@@ -2501,12 +2536,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             StartupBreadcrumbLog.append("appDelegate.shouldTerminate.reply", fields: ["shouldQuit": "0"])
         }
         if shouldQuit {
-            terminationWatchdog.arm()
+            terminationWatchdog?.arm()
         }
         replyToTerminateOnce(shouldQuit)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard ownsStandaloneProcessLifecycle else { return .terminateCancel }
         if let reply = Self.pendingTerminateReply(
             isAwaitingTerminateCleanup: isAwaitingTerminateCleanup,
             hasActiveQuitConfirmation: activeQuitConfirmationAlertPresenter != nil,
@@ -2566,7 +2602,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             if deferTerminateForOwnedCleanupAndFreshSnapshot(reason: reason) {
                 return .terminateLater
             }
-            terminationWatchdog.arm()
+            terminationWatchdog?.arm()
             StartupBreadcrumbLog.append("appDelegate.shouldTerminate.terminateNow", fields: ["reason": reason])
             return .terminateNow
         }
@@ -2605,9 +2641,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @discardableResult
     private func closeAllWebInspectorsBeforeAppTeardown() -> Int {
-        WebViewInspectorTeardown.closeAllInspectors(in: NSApp.windows)
+        guard ownsStandaloneProcessLifecycle else { return 0 }
+        return WebViewInspectorTeardown.closeAllInspectors(in: NSApp.windows)
     }
     func applicationWillTerminate(_ notification: Notification) {
+        guard ownsStandaloneProcessLifecycle else { return }
         cloudWorkspaceOperationController?.cancelAll()
         StartupBreadcrumbLog.append("appDelegate.willTerminate.begin")
         agentChatTranscriptService.shutdown()
@@ -2627,7 +2665,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             _ = saveSessionSnapshotIncludingProcessDetectedIndexes(includeScrollback: true, removeWhenEmpty: false)
         }
         ClosedItemHistoryStore.shared.flushPendingSaves()
-        terminationWatchdog.arm()
+        terminationWatchdog?.arm()
         sentryStopMemoryContextRefresh()
         // Plain quit detaches local ssh clients; explicit close already killed marked sessions.
         remoteTmuxController.detachAll()
@@ -2667,6 +2705,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationWillResignActive(_ notification: Notification) {
+        guard ownsStandaloneProcessLifecycle else { return }
         guard !isTerminatingApp else { return }
         PortScanner.shared.setTrackedAgentScanningPaused(true)
         clearConfiguredShortcutChordState()
@@ -2676,6 +2715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func persistSessionForUpdateRelaunch() {
+        guard ownsStandaloneProcessLifecycle else { return }
         isTerminatingApp = true
         mainWindowLifecycleCoordinator.cancelAllWindowlessRouteFreezeTasks()
         _ = saveSessionSnapshotUsingCachedProcessDetectedIndexes(
@@ -2744,6 +2784,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         devicesRegistry: DeviceSurfaceProviderRegistry? = nil,
         computersService: HiveComputersService? = nil
     ) {
+        guard ownsStandaloneProcessLifecycle else { return }
         captureSessionLaunchStateIfNeeded()
         adoptWindowComposition(
             tabManager: tabManager,
@@ -8510,6 +8551,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        guard ownsStandaloneProcessLifecycle else { return nil }
         let menu = NSMenu(title: "")
         let newWindowItem = NSMenuItem(
             title: String(localized: "menu.file.newWindow", defaultValue: "New Window"),

@@ -1,3 +1,4 @@
+import AppKit
 import CMUXAgentLaunch
 import CmuxCore
 import CmuxControlSocket
@@ -54,11 +55,13 @@ final class SessionPersistenceTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let standardMarker = AppDelegate.hasCrashOnlyPrimarySnapshotRemovalMarker()
         let previousDelegate = AppDelegate.shared
+        let processDelegate = NSApp.delegate
+        let processMenu = NSApp.mainMenu
+        let processActivationPolicy = NSApp.activationPolicy()
+        let processWindows = Set(NSApp.windows.map { ObjectIdentifier($0) })
+        let processDefaults = UserDefaults.standard
+        let processBannerState = processDefaults.dictionary(forKey: "cmux.cloud.banner.dismissed") as? [String: String]
         defer {
-            AppDelegate.shared = previousDelegate
-            if let previousDelegate {
-                GhosttyApp.terminalSurfaceRegistry.attachRouteRetirer(previousDelegate)
-            }
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         }
@@ -70,8 +73,31 @@ final class SessionPersistenceTests: XCTestCase {
             sessionDefaults: defaults,
             socketConfigurationProvider: {
                 SocketControlServerConfiguration(accessMode: mode, preferredSocketPath: socketPath)
-            }
+            },
+            lifecycleOwnership: .detachedModule
         )
+        XCTAssertFalse(app.ownsStandaloneProcessLifecycle)
+        XCTAssertTrue(AppDelegate.shared === previousDelegate)
+        XCTAssertTrue(NSApp.delegate === processDelegate)
+        XCTAssertTrue(NSApp.mainMenu === processMenu)
+        XCTAssertEqual(NSApp.activationPolicy(), processActivationPolicy)
+        XCTAssertEqual(Set(NSApp.windows.map { ObjectIdentifier($0) }), processWindows)
+        XCTAssertTrue(UserDefaults.standard === processDefaults)
+        XCTAssertEqual(app.applicationShouldTerminate(NSApp), .terminateCancel)
+        XCTAssertFalse(app.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true))
+        XCTAssertNil(app.applicationDockMenu(NSApp))
+        app.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification, object: NSApp))
+        XCTAssertTrue(NSApp.delegate === processDelegate)
+        XCTAssertTrue(NSApp.mainMenu === processMenu)
+        XCTAssertEqual(NSApp.activationPolicy(), processActivationPolicy)
+        XCTAssertEqual(Set(NSApp.windows.map { ObjectIdentifier($0) }), processWindows)
+        XCTAssertTrue(AppDelegate.shared === previousDelegate)
+
+        app.cloudBannerDismissalStore.dismiss(id: "owned-fixture", signature: "fixture")
+        XCTAssertTrue(app.cloudBannerDismissalStore.isDismissed(id: "owned-fixture", signature: "fixture"))
+        XCTAssertEqual((defaults.dictionary(forKey: "cmux.cloud.banner.dismissed") as? [String: String])?["owned-fixture"], "fixture")
+        XCTAssertEqual(processDefaults.dictionary(forKey: "cmux.cloud.banner.dismissed") as? [String: String], processBannerState)
+
         let primary = try XCTUnwrap(app.sessionSnapshotStore.defaultSnapshotFileURL())
         let backup = try XCTUnwrap(app.sessionSnapshotStore.manualRestoreSnapshotFileURL())
         XCTAssertTrue(primary.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(root.standardizedFileURL.resolvingSymlinksInPath().path + "/"))

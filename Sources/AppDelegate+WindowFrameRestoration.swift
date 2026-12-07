@@ -20,6 +20,7 @@ extension AppDelegate {
     }
 
     func applicationDidUnhide(_ notification: Notification) {
+        guard ownsStandaloneProcessLifecycle else { return }
         fitRestoredMainWindowFramesIfNeeded()
     }
 
