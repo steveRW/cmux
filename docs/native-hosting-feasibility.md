@@ -341,3 +341,39 @@ NO_COLOR is a synthetic sentinel, not evidence about CMux Swift startup.
 No user configuration or actual account state is used. This is a raw
 engine fixture, not a production process-policy decision or actual
 mixed-module qualification. Native execution pending.
+
+
+## Hosted Swift startup ownership
+
+The Mac raw engine policy matrix passed 3/3 at b64a5d2d; the separate host
+policy and existing native-module regression are qualified. Keep the pinned
+engine unchanged. The actual CMux Swift interop now has a one-time hosted
+context selection before any config or runtime caller, with distinct CMux
+resource root, expected engine resources and logical bundle identifier.
+Reject late selection or incompatible effective locale/resource inputs.
+The hosted branch supplies process-lifetime synthetic argv, not host CLI
+arguments, and avoids standalone NO_COLOR removal and numeric re-pin.
+The original GhosttyApp also skips process SHELL/NO_COLOR mutation and
+numeric re-pin in this route; resolved shell remains per-surface. Actual
+native surface assembly uses the owned CLI/script directory and identifier
+instead of the host bundle. A nonempty inherited NO_COLOR becomes empty
+only in that surface unless explicit configuration supplies a value.
+This is not a claim that every client treats empty as absent.
+
+Engine resource discovery remains the unmodified ReleaseFast path: a
+matching preexisting launch environment or actual app Resources/terminfo
+sentinel and adjacent ghostty directory. Never mutate global resource env
+during hosted initialization. Hosted callers must establish compatible
+process policy before selection; engine's internal initialization remains
+unchanged. No original AppDelegate/window has been instantiated. Actual
+config discovery/storage, worker owner hookup, CLI/socket and production
+resource packaging are still open. The host context is a seam for the
+original application owner, not a standalone replacement or registration.
+
+Run `bash scripts/probe-native-ghostty-interop.sh` to compile the actual
+Swift CInterop against the pinned archive and run four fresh-process cases:
+aligned hosted init with a host CLI action argument, wrong resources,
+wrong numeric locale, and standalone init followed by late selection.
+Require the exact final case receipt, not exit zero alone. The existing
+tagged standalone build-only verifies original app and surface wiring.
+Neither test has executed on macOS yet; no full application qualification.

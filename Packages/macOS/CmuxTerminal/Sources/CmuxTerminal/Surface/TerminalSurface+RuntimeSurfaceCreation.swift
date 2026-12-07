@@ -93,6 +93,18 @@ extension TerminalSurface {
         }
 
         var env = baseConfig.environmentVariables
+        let hostedContext = GhosttyRuntimeCInterop.hostedContext
+        let runtimeResourceDirectory = hostedContext?.resourceDirectory ?? Bundle.main.resourceURL
+        let runtimeBundleIdentifier = hostedContext?.bundleIdentifier ?? Bundle.main.bundleIdentifier
+
+        // Standalone removes NO_COLOR from its own process before init.
+        // In the hosted route, blank a nonempty inherited value only for
+        // this terminal (the NO_COLOR convention treats empty as disabled).
+        // Explicit surface configuration and later overrides still win.
+        if hostedContext != nil, env["NO_COLOR"] == nil,
+           let inherited = getenv("NO_COLOR"), inherited.pointee != 0 {
+            env["NO_COLOR"] = ""
+        }
 
         var protectedStartupEnvironmentKeys: Set<String> = []
         Self.applyManagedTerminalIdentityEnvironment(
@@ -136,11 +148,11 @@ extension TerminalSurface {
            !inheritedClaudeConfigDir.isEmpty {
             env["CLAUDE_CONFIG_DIR"] = ClaudeConfigDirectoryPath.preferredPath(inheritedClaudeConfigDir)
         }
-        if let bundledCLIURL = Bundle.main.resourceURL?.appendingPathComponent("bin/cmux"),
+        if let bundledCLIURL = runtimeResourceDirectory?.appendingPathComponent("bin/cmux"),
            runtimeFilesystem.isExecutableFile(bundledCLIURL.path) {
             setManagedEnvironmentValue("CMUX_BUNDLED_CLI_PATH", bundledCLIURL.path)
         }
-        if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
+        if let bundleId = runtimeBundleIdentifier, !bundleId.isEmpty {
             setManagedEnvironmentValue("CMUX_BUNDLE_ID", bundleId)
         }
 
@@ -197,7 +209,7 @@ extension TerminalSurface {
             spawnPolicy.computerUseEnabled ? "1" : "0"
         )
 
-        if let cliBinURL = Bundle.main.resourceURL?.appendingPathComponent("bin") {
+        if let cliBinURL = runtimeResourceDirectory?.appendingPathComponent("bin") {
             let cliBinPath = cliBinURL.path
             let ghosttyCLIPath = cliBinURL.appendingPathComponent("ghostty").path
             if FileManager.default.isExecutableFile(atPath: ghosttyCLIPath) {
@@ -229,7 +241,7 @@ extension TerminalSurface {
         var managedShellPlan = TerminalManagedShellStartupPlan(command: nil, reportsPromptReadiness: false)
         var appliedShellIntegrationDirectory: String?
         if spawnPolicy.shellIntegrationEnabled,
-           let integrationDir = Bundle.main.resourceURL?.appendingPathComponent("shell-integration").path,
+           let integrationDir = runtimeResourceDirectory?.appendingPathComponent("shell-integration").path,
            Self.shellIntegrationDirectoryExists(integrationDir) {
             appliedShellIntegrationDirectory = integrationDir
             setManagedEnvironmentValue("CMUX_SHELL_INTEGRATION", "1")

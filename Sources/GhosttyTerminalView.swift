@@ -825,16 +825,18 @@ class GhosttyApp {
     }
 
     private func initializeGhostty() {
-        // Ensure TUI apps can use colors even if NO_COLOR is set in the launcher env.
-        if getenv("NO_COLOR") != nil {
+        let hosted = GhosttyRuntimeCInterop.hostedContext != nil
+        // Standalone retains its original process initialization. A hosted
+        // runtime uses the owner-established policies and per-surface env.
+        if !hosted, getenv("NO_COLOR") != nil {
             unsetenv("NO_COLOR")
         }
 
         let numericLocaleController = GhosttyNumericLocaleController()
         defer {
-            // Ghostty may apply the user's locale during initialization. Restore
-            // the CoreUI-safe numeric locale on every exit, including failures.
-            numericLocaleController.pinProcessNumericLocale()
+            // In standalone mode retain the CoreUI-safe numeric locale on
+            // every exit, including failures. The host owns it in hosted mode.
+            if !hosted { numericLocaleController.pinProcessNumericLocale() }
         }
         // Initialize Ghostty library first
         let result = GhosttyRuntimeCInterop.initialize()
@@ -848,10 +850,12 @@ class GhosttyApp {
             )
             return
         }
-        numericLocaleController.pinProcessNumericLocale()
+        if !hosted { numericLocaleController.pinProcessNumericLocale() }
 
         resolvedUserShell = TerminalShellResolver.resolveCurrentUserShell()
-        if let resolvedUserShell {
+        // TerminalSurface already exports resolvedUserShell into its own
+        // spawn environment; the embedded app must not replace the host SHELL.
+        if !hosted, let resolvedUserShell {
             setenv("SHELL", resolvedUserShell, 1)
         }
 
