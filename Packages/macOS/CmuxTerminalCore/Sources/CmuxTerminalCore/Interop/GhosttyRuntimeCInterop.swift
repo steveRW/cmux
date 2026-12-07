@@ -56,7 +56,11 @@ public struct GhosttyRuntimeCInterop {
         defer { initializationLock.unlock() }
         guard initializationResult == nil, preparedHostedContext == nil else { return false }
         preparedHostedContext = context
-        return hostedPrerequisitesSatisfied(context)
+        guard hostedPrerequisitesSatisfied(context) else {
+            initializationResult = 1
+            return false
+        }
+        return true
     }
 
     public static var hostedContext: HostedContext? {
@@ -111,13 +115,13 @@ public struct GhosttyRuntimeCInterop {
         // not set GHOSTTY_RESOURCES_DIR here or use cmux's module resource
         // root as an implicit process-global override.
         if let explicit = environment("GHOSTTY_RESOURCES_DIR"), !explicit.isEmpty {
-            return URL(fileURLWithPath: explicit, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath() == expectedEngineResources
+            return URL(fileURLWithPath: explicit, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath().path == expectedEngineResources.path
         }
         guard let hostResources = Bundle.main.resourceURL,
               FileManager.default.isReadableFile(atPath: hostResources.appendingPathComponent("terminfo/78/xterm-ghostty").path)
         else { return false }
         return hostResources.appendingPathComponent("ghostty", isDirectory: true)
-            .standardizedFileURL.resolvingSymlinksInPath() == expectedEngineResources
+            .standardizedFileURL.resolvingSymlinksInPath().path == expectedEngineResources.path
     }
 
     /// Initializes libghostty once for the process.

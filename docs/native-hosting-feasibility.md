@@ -371,9 +371,11 @@ resource packaging are still open. The host context is a seam for the
 original application owner, not a standalone replacement or registration.
 
 Run `bash scripts/probe-native-ghostty-interop.sh` to compile the actual
-Swift CInterop against the pinned archive and run four fresh-process cases:
-aligned hosted init with a host CLI action argument, wrong resources,
-wrong numeric locale, and standalone init followed by late selection.
+Swift CInterop against the pinned archive and run five fresh-process cases:
+aligned hosted init with a host CLI action argument, bundled resources
+without a global override, wrong resources, wrong numeric locale, and
+standalone init followed by late selection. A rejected initial context is
+latched as failed, including if the fixture later repairs its locale.
 Require the exact final case receipt, not exit zero alone. The existing
 tagged standalone build-only verifies original app and surface wiring.
 Neither test has executed on macOS yet; no full application qualification.

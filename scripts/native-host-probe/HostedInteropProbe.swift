@@ -8,7 +8,7 @@ import GhosttyKit
 struct HostedInteropProbe {
     static func require(_ condition: @autoclosure () -> Bool, _ message: String) {
         guard condition() else {
-            fputs("FAIL \(message)\n", stderr)
+            print("FAIL \(message)")
             exit(1)
         }
         print("PASS \(message)")
@@ -25,7 +25,7 @@ struct HostedInteropProbe {
     static func main() {
         guard let mode = env("CMUX_NATIVE_INTEROP_CASE"),
               let resources = env("CMUX_NATIVE_INTEROP_RESOURCES"),
-              let engineResources = env("GHOSTTY_RESOURCES_DIR") else { exit(2) }
+              let engineResources = env("CMUX_NATIVE_INTEROP_ENGINE_RESOURCES") else { exit(2) }
         let context = GhosttyRuntimeCInterop.HostedContext(
             resourceDirectory: URL(fileURLWithPath: resources, isDirectory: true),
             engineResourceDirectory: URL(fileURLWithPath: engineResources, isDirectory: true),
@@ -54,7 +54,7 @@ struct HostedInteropProbe {
                 ? GhosttyRuntimeCInterop.HostedContext(resourceDirectory: context.resourceDirectory,
                     engineResourceDirectory: context.resourceDirectory, bundleIdentifier: context.bundleIdentifier)
                 : context
-            let allowed = mode == "hosted"
+            let allowed = mode == "hosted" || mode == "bundled-resources"
             require(GhosttyRuntimeCInterop.prepareHostedInitialization(selected) == allowed, "hosted prerequisite decision")
             require(GhosttyRuntimeCInterop.hostedContext == selected, "owner context retained")
             require(!GhosttyRuntimeCInterop.prepareHostedInitialization(context), "context replacement rejected")
@@ -63,6 +63,13 @@ struct HostedInteropProbe {
             require(GhosttyRuntimeCInterop.initialize() == result, "engine init result retained")
             require(snapshot() == before, "host environment preserved")
             require(locale(LC_ALL) == beforeLocale, "host locale preserved")
+            if mode == "wrong-numeric" {
+                // Only this disposable test repairs its input after refusal.
+                // A rejected hosted context must not become runnable later.
+                require(setenv("LC_NUMERIC", "C", 1) == 0 && setlocale(LC_ALL, "") != nil,
+                        "fixture corrected its invalid numeric policy")
+                require(GhosttyRuntimeCInterop.initialize() == result, "rejected initialization stays rejected")
+            }
             if allowed {
                 guard let config = ghostty_config_new() else { exit(1) }
                 ghostty_config_finalize(config)
