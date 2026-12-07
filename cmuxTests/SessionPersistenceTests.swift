@@ -3,6 +3,7 @@ import CMUXAgentLaunch
 import CmuxCore
 import CmuxControlSocket
 import CmuxSettings
+import CmuxSettingsUI
 import CmuxFoundation
 import CmuxWorkspaces
 import Darwin
@@ -125,6 +126,114 @@ final class SessionPersistenceTests: XCTestCase {
         mode = .off
         XCTAssertNil(app.socketListenerConfigurationIfEnabled())
     }
+
+#if DEBUG
+    @MainActor
+    func testDetachedOwnerCreatesOriginalWindowAndDoesNotQuitHost() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-detached-window-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let suite = "com.cmuxterm.tests.detached-window.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let configURL = root.appendingPathComponent("cmux.json")
+        try Data("{}".utf8).write(to: configURL)
+        let catalog = SettingCatalog()
+        let runtime = SettingsRuntime(
+            catalog: catalog,
+            userDefaultsStore: UserDefaultsSettingsStore(defaults: defaults),
+            jsonStore: JSONConfigStore(fileURL: configURL),
+            secretStore: SecretFileStore(baseDirectory: root.appendingPathComponent("secrets")),
+            errorLog: SettingsErrorLog()
+        )
+        let previousDelegate = AppDelegate.shared
+        let previousManager = TerminalController.shared.activeTabManagerForCallerNotification()
+        let hostDelegate = NSApp.delegate
+        let hostMenu = NSApp.mainMenu
+        let hostActivation = NSApp.activationPolicy()
+        let hostDefaults = UserDefaults.standard
+        let sentinel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+                                styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        sentinel.isReleasedWhenClosed = false
+        let app = AppDelegate(
+            sessionSnapshotStore: sessionStore(bundleIdentifier: suite, appSupportDirectory: root),
+            sessionDefaults: defaults,
+            socketConfigurationProvider: {
+                SocketControlServerConfiguration(
+                    accessMode: .off, preferredSocketPath: root.appendingPathComponent("unused.sock").path
+                )
+            },
+            lifecycleOwnership: .detachedModule
+        )
+        var ownedWindowId: UUID?
+        defer {
+            if let id = ownedWindowId {
+                _ = app.closeMainWindow(windowId: id, recordHistory: false)
+            }
+            TerminalController.shared.setActiveTabManager(previousManager)
+            AppDelegate.shared = previousDelegate
+            sentinel.close()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        // Reuse the original notification singleton in this isolated original-app
+        // test process. A real module must provide its own fully scoped graph.
+        let notifications = TerminalNotificationStore.shared
+        XCTAssertTrue(app.prepareDetachedWindowComposition(settingsRuntime: runtime, notificationStore: notifications))
+        XCTAssertFalse(app.prepareDetachedWindowComposition(settingsRuntime: runtime, notificationStore: notifications))
+        XCTAssertTrue(AppDelegate.shared === previousDelegate)
+        AppDelegate.shared = app
+        let id = app.createMainWindow(initialWorkingDirectory: root.path, shouldActivate: false)
+        ownedWindowId = id
+        let window = try XCTUnwrap(app.windowForMainWindowId(id) as? CmuxMainWindow)
+        let context = try XCTUnwrap(app.mainWindowContexts.values.first { $0.window === window })
+        let manager = context.tabManager
+        XCTAssertEqual(context.cmuxConfigStore?.globalConfigPath, configURL.path)
+        XCTAssertTrue(manager.closeTabWarningDefaults === defaults)
+        XCTAssertTrue(app.ownsExactMainWindow(window))
+        XCTAssertFalse(app.ownsExactMainWindow(sentinel))
+        XCTAssertTrue(window.delegate is MainWindowController)
+        XCTAssertNotNil(window.contentView)
+        let workspace = try XCTUnwrap(manager.selectedWorkspace)
+        let terminal = try XCTUnwrap(workspace.focusedTerminalPanel)
+        workspace.updatePanelShellActivityState(terminal.id, state: .commandRunning)
+        let controller = try XCTUnwrap(window.delegate as? MainWindowController)
+
+        // Same identifier is not authority to decorate, register or close.
+        sentinel.identifier = window.identifier
+        XCTAssertFalse(app.isMainTerminalWindow(sentinel))
+        XCTAssertFalse(app.closeWindowWithConfirmation(sentinel))
+        XCTAssertFalse(app.commitMainWindowClose(sentinel))
+        XCTAssertFalse(controller.windowShouldClose(sentinel))
+        XCTAssertTrue(NSApp.windows.contains { $0 === sentinel })
+
+        var prompts = 0
+        app.debugCloseMainWindowConfirmationHandler = { _ in
+            prompts += 1
+            return false
+        }
+        window.performClose(nil)
+        XCTAssertEqual(prompts, 1)
+        XCTAssertTrue(app.ownsExactMainWindow(window))
+        app.debugCloseMainWindowConfirmationHandler = { _ in
+            prompts += 1
+            return true
+        }
+        // The real AppKit titlebar-close path, not a simulated delegate
+        // decision followed by a noninteractive bypass.
+        app.suppressClosedWindowHistoryForTesting(windowId: id)
+        window.performClose(nil)
+        XCTAssertEqual(prompts, 2)
+        XCTAssertNil(app.windowForMainWindowId(id))
+        if !app.ownsExactMainWindow(window) { ownedWindowId = nil }
+        XCTAssertFalse(app.ownsExactMainWindow(window))
+        XCTAssertTrue(manager.isFinalizedForWindowClose)
+        XCTAssertTrue(NSApp.windows.contains { $0 === sentinel })
+        XCTAssertTrue(NSApp.delegate === hostDelegate)
+        XCTAssertTrue(NSApp.mainMenu === hostMenu)
+        XCTAssertEqual(NSApp.activationPolicy(), hostActivation)
+        XCTAssertTrue(UserDefaults.standard === hostDefaults)
+    }
+#endif
 
     @MainActor
     func testWorkspaceSessionSnapshotRestoresMarkdownPanel() throws {

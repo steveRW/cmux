@@ -2725,6 +2725,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         ClosedItemHistoryStore.shared.flushPendingSaves()
     }
 
+    /// Provides the explicit settings/config and notification dependencies for
+    /// the detached original window graph. Does not publish a shared delegate,
+    /// start services or claim the host's application lifecycle. The caller
+    /// retains the notification store and establishes the module-owned graph
+    /// before opening windows. Currently used for isolated qualification.
+    @discardableResult
+    func prepareDetachedWindowComposition(
+        settingsRuntime: SettingsRuntime,
+        notificationStore: TerminalNotificationStore
+    ) -> Bool {
+        guard !ownsStandaloneProcessLifecycle,
+              self.settingsRuntime == nil,
+              self.notificationStore == nil,
+              mainWindowContexts.isEmpty else { return false }
+        self.settingsRuntime = settingsRuntime
+        self.notificationStore = notificationStore
+        // Standalone startup recovery and cloud welcome are not the detached
+        // window graph's responsibility. Hosted recovery will be explicit.
+        didAttemptStartupSessionRestore = true
+        return true
+    }
+
     /// Wires the original window composition and collaborators without
     /// starting account, network, automation or process lifecycle services.
     /// The caller must establish the application's other runtime prerequisites.
@@ -5604,6 +5626,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         fileExplorerState: FileExplorerState? = nil,
         cmuxConfigStore: CmuxConfigStore? = nil
     ) {
+        // ContentView's window accessor may run before the controller is
+        // installed. The explicit creation path will register it afterwards.
+        // A foreign window with a matching identifier is never adopted.
+        guard ownsStandaloneProcessLifecycle || ownsExactMainWindow(window) else { return }
         let key = ObjectIdentifier(window)
         let exactContextOwner = mainWindowContext(forExactWindowIdentity: window)
         let exactIdentityOwner = exactContextOwner.map { context in
@@ -5784,15 +5810,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             "mainWindow.register windowId=\(String(windowId.uuidString.prefix(8))) window={\(debugWindowToken(window))} manager=\(debugManagerToken(tabManager)) priorActiveMgr=\(priorManagerToken) \(debugShortcutRouteSnapshot())"
         )
 #endif
-        ensureSocketListenerIfEnabled(tabManager: tabManager, source: "mainWindow.register")
-        ensureMobileWorkspaceListObserver(for: tabManager)
+        if ownsStandaloneProcessLifecycle {
+            ensureSocketListenerIfEnabled(tabManager: tabManager, source: "mainWindow.register")
+            ensureMobileWorkspaceListObserver(for: tabManager)
+        }
         notifyMainWindowContextsDidChange()
         if window.isKeyWindow {
             setActiveMainWindow(window)
         }
 
-        attemptStartupSessionRestoreAndSaveIfNeeded(primaryWindow: window)
-        presentCloudWelcomeIfNeeded(over: window)
+        if ownsStandaloneProcessLifecycle {
+            attemptStartupSessionRestoreAndSaveIfNeeded(primaryWindow: window)
+            presentCloudWelcomeIfNeeded(over: window)
+        }
     }
 
     /// In release builds, once per Mac after the first main window is up. Tests
@@ -6934,14 +6964,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @discardableResult
     func closeWindowWithConfirmation(_ window: NSWindow) -> Bool {
+        guard ownsStandaloneProcessLifecycle || ownsExactMainWindow(window) else { return false }
         guard isMainTerminalWindow(window) else {
             window.performClose(nil)
             return true
         }
-        // Ask only when something would be lost, counting the window Dock that
-        // closes with the window. A close that skips the dialog is not
-        // preconfirmed, so the last-window quit policy still applies. Without a
-        // context there is no way to tell, so only the setting decides.
+        guard let warning = mainWindowCloseWarning(for: window) else {
+            window.performClose(nil)
+            return true
+        }
+        guard confirmCloseMainWindow(
+            window, warningDefaults: warning.defaults, dontAskAgain: warning.kinds
+        ) else { return true }
+        performPreconfirmedMainWindowClose(window)
+        return true
+    }
+
+    /// The original warning calculation is shared by menu close and the
+    /// hosted window's titlebar close. This preserves the mandatory safety
+    /// warning for live work even when the ordinary warning is disabled.
+    private func mainWindowCloseWarning(for window: NSWindow) -> (defaults: UserDefaults, kinds: CloseWarningKinds)? {
         let shouldConfirm: Bool
         var dontAskAgain: CloseWarningKinds = .window
         let warningDefaults: UserDefaults
@@ -6958,26 +7000,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 dontAskAgain.insert(.safety)
             }
         } else {
-            warningDefaults = .standard
+            warningDefaults = sessionDefaults
             shouldConfirm = CloseTabWarningStore(defaults: warningDefaults).warnsBeforeClosingWindow
         }
-        guard shouldConfirm else {
-            window.performClose(nil)
-            return true
-        }
-        guard confirmCloseMainWindow(
-            window,
-            warningDefaults: warningDefaults,
-            dontAskAgain: dontAskAgain
-        ) else { return true }
-        performPreconfirmedMainWindowClose(window)
-        return true
+        return shouldConfirm ? (warningDefaults, dontAskAgain) : nil
     }
 
     /// Closes a main window whose close the user already confirmed. The
     /// window-should-close path still applies its last-window policy, but it
     /// does not ask the user a second time.
     func performPreconfirmedMainWindowClose(_ window: NSWindow) {
+        guard ownsStandaloneProcessLifecycle || ownsExactMainWindow(window) else { return }
         withPreconfirmedMainWindowClose(window) {
             window.performClose(nil)
         }
@@ -10808,6 +10841,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         excludingWorkspaceIdsFromSessionSnapshot: Set<UUID> = [],
         restoredSessionSnapshotHandler: (([[UUID: UUID]], TabManager) -> Void)? = nil
     ) -> UUID {
+        if !ownsStandaloneProcessLifecycle {
+            precondition(
+                settingsRuntime != nil && notificationStore != nil && Self.shared === self,
+                "Detached CMux window composition must be prepared and attached by its owner"
+            )
+        }
         let isRestoringSessionWindowSnapshot = sessionWindowSnapshot != nil
         if isRestoringSessionWindowSnapshot {
             SurfaceResumeRunPromptBatch.shared.beginRestorePass()
@@ -10818,7 +10857,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
         }
 
-        reserveInitialSocketPathIfNeeded()
+        if ownsStandaloneProcessLifecycle { reserveInitialSocketPathIfNeeded() }
         let requestedWindowId = preferredWindowId ?? sessionWindowSnapshot?.windowId
         let windowId = availableWindowIdForNewMainWindow(preferredWindowId: requestedWindowId) ?? UUID()
         let tabManager = TabManager(
@@ -10828,9 +10867,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             autoWelcomeIfNeeded: initialTerminalInput == nil,
             tabDragTransferRegistry: tabDragTransferRegistry,
             pullRequestProbeService: pullRequestProbeService,
+            settings: UserDefaultsSettingsClient(defaults: sessionDefaults),
             workspaceCustomizationStore: self.tabManager?.workspaceCustomizationStore
-                ?? WorkspaceCustomizationStore(defaults: .standard),
+                ?? WorkspaceCustomizationStore(defaults: sessionDefaults),
             nativeSSHConnectionBroker: TerminalController.shared.nativeSSHConnectionBroker,
+            closeTabWarningDefaults: sessionDefaults,
             fileContentChangeCoordinator: self.tabManager?.fileContentChangeCoordinator,
             cloudWorkspaceSelection: cloudWorkspaceCoordinator?.makeSelectionState(),
             sshClipboardWriteTrustStore: sshClipboardWriteTrustStore,
@@ -10859,7 +10900,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
 
         let sidebarWidth = SessionPersistencePolicy.sanitizedSidebarWidth(
-            sessionWindowSnapshot?.sidebar.width
+            sessionWindowSnapshot?.sidebar.width,
+            defaults: sessionDefaults
         )
 #if DEBUG
         let shouldStartWithHiddenSidebarForTerminalViewportUITest =
@@ -10890,9 +10932,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 ? MinimalModeTitlebarDebugSettings.trafficLightTabBarLeadingInset()
                 : 0
         tabManager.syncWorkspaceTabBarLeadingInset(initialTabBarLeadingInset)
-        let notificationStore = TerminalNotificationStore.shared
+        let windowNotificationStore: TerminalNotificationStore
+        let globalConfigPath: String
+        if ownsStandaloneProcessLifecycle {
+            windowNotificationStore = TerminalNotificationStore.shared
+            globalConfigPath = CmuxConfigStore.defaultGlobalConfigPath()
+        } else {
+            guard let notifications = self.notificationStore, let runtime = settingsRuntime else {
+                preconditionFailure("Detached window dependencies were lost")
+            }
+            windowNotificationStore = notifications
+            globalConfigPath = runtime.jsonStore.fileURL.path
+        }
 
-        let cmuxConfigStore = CmuxConfigStore()
+        let cmuxConfigStore = CmuxConfigStore(globalConfigPath: globalConfigPath)
         cmuxConfigStore.wireDirectoryTracking(tabManager: tabManager)
         cmuxConfigStore.loadAll()
 
@@ -10907,11 +10960,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let root = ContentView(
             updateViewModel: updateViewModel,
             windowId: windowId,
+            sidebarUnread: windowNotificationStore.sidebarUnread,
             titlebarControlsLayoutModel: titlebarControlsLayoutModel,
-            devicesModel: devicesRegistry.map { DevicesPanelViewModel(registry: $0, windowID: windowId) }
+            devicesModel: devicesRegistry.map { DevicesPanelViewModel(registry: $0, windowID: windowId) },
+            notificationStore: windowNotificationStore,
+            windowDefaults: sessionDefaults
         )
             .environmentObject(tabManager)
-            .environmentObject(notificationStore)
+            .environmentObject(windowNotificationStore)
             .environmentObject(sidebarState)
             .environmentObject(sidebarSelectionState)
             .environmentObject(fileExplorerState)
@@ -10926,6 +10982,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             // catalog default.
             .environment(\.settingsRuntime, settingsRuntime)
             .environment(browserDataImportCoordinator)
+            .defaultAppStorage(sessionDefaults)
             .cmuxFontMagnificationEnvironment()
 
         // Use the current key window's size for new windows so Cmd+Shift+N
@@ -10999,9 +11056,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         window.contentView = MainWindowHostingView(rootView: root)
 
-        // Apply shared window styling.
-        attachUpdateAccessory(to: window)
-        applyWindowDecorations(to: window)
+        // Standalone SwiftUI may assign the identifier asynchronously. The
+        // detached owner has an exact window identity once its controller is
+        // registered, so defer styling until then.
+        if ownsStandaloneProcessLifecycle {
+            attachUpdateAccessory(to: window)
+            applyWindowDecorations(to: window)
+        }
 
         // Keep a strong reference so the window isn't deallocated.
         let controller = MainWindowController(window: window)
@@ -11062,6 +11123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         window.delegate = controller
         mainWindowControllers.append(controller)
+        if !ownsStandaloneProcessLifecycle {
+            window.identifier = NSUserInterfaceItemIdentifier("cmux.main.\(windowId.uuidString)")
+        }
 
         registerMainWindow(
             window,
@@ -11072,7 +11136,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             fileExplorerState: fileExplorerState,
             cmuxConfigStore: cmuxConfigStore
         )
-        refreshCmuxConfigDiagnostics()
+        if ownsStandaloneProcessLifecycle {
+            refreshCmuxConfigDiagnostics()
+        } else {
+            attachUpdateAccessory(to: window)
+            applyWindowDecorations(to: window)
+        }
         restoreWindowDockSessionSnapshot(
             forWindowId: windowId,
             from: sessionWindowSnapshot,
@@ -11086,7 +11155,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // The initial workspace predates its NSWindow attachment. Set the
         // native title before discovery so window-manager rules see its name.
         tabManager.refreshWindowTitle()
-        publishCmuxWindowLifecycle(name: "window.created", windowId: windowId, origin: "create")
+        if ownsStandaloneProcessLifecycle {
+            publishCmuxWindowLifecycle(name: "window.created", windowId: windowId, origin: "create")
+        }
         installFileDropOverlay(on: window, tabManager: tabManager)
         if !shouldActivate || TerminalController.shouldSuppressSocketCommandActivation() {
             window.orderFront(nil)
@@ -11097,7 +11168,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             mainWindowVisibilityController.focus(
                 window,
                 reason: .createMainWindow,
-                activation: .runningApplication([.activateAllWindows]),
+                activation: ownsStandaloneProcessLifecycle
+                    ? .runningApplication([.activateAllWindows]) : .none,
+                unhide: ownsStandaloneProcessLifecycle,
                 respectActivationSuppression: false
             )
         }
@@ -11115,19 +11188,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // default-display` or the Debug menu) so every dev build, any tag and
         // any launch path, opens on the chosen monitor. Focus-safe and a no-op
         // when unset. See DevWindowDisplayDefault.
-        DevWindowDisplayDefault.applyToNewWindow(window)
+        if ownsStandaloneProcessLifecycle { DevWindowDisplayDefault.applyToNewWindow(window) }
 #endif
         return windowId
     }
 
     @objc func checkForUpdates(_ sender: Any?) {
-        guard managedAutoUpdateAllowsCheck() else { return }
+        guard ownsStandaloneProcessLifecycle, managedAutoUpdateAllowsCheck() else { return }
         updateController.model.setOverrideState(nil)
         updateController.checkForUpdates()
     }
 
     func checkForUpdatesInCustomUI() {
-        guard managedAutoUpdateAllowsCheck() else { return }
+        guard ownsStandaloneProcessLifecycle, managedAutoUpdateAllowsCheck() else { return }
         updateController.model.setOverrideState(nil)
         updateController.checkForUpdatesInCustomUI()
     }
@@ -14683,12 +14756,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 #endif
 
     func attachUpdateAccessory(to window: NSWindow) {
-        titlebarAccessoryController.start()
+        guard ownsStandaloneProcessLifecycle || ownsExactMainWindow(window) else { return }
+        if ownsStandaloneProcessLifecycle { titlebarAccessoryController.start() }
         titlebarAccessoryController.attach(to: window)
     }
 
     // Satisfies CmuxAppKitSupportUI's WindowDecorating seam (see extension below).
     func applyWindowDecorations(to window: NSWindow) {
+        guard ownsStandaloneProcessLifecycle || ownsExactMainWindow(window) else { return }
         windowDecorationsController.apply(to: window)
     }
 
@@ -15149,6 +15224,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func handleQuitShortcutWarning(
         onCancel: (() -> Void)? = nil
     ) -> Bool {
+        // The host handles its own Quit command and coordinated approval.
+        guard ownsStandaloneProcessLifecycle else { return false }
         if let activeQuitConfirmationAlertPresenter {
             if let onCancel {
                 activeQuitConfirmationAlertPresenter.joinCancellationAction(onCancel)
@@ -19252,6 +19329,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 #if DEBUG
         mainWindowShouldCloseObserverForTesting?(candidateWindow, closeAlreadyConfirmed)
 #endif
+        // A hosted last-window close is never a request to terminate the
+        // containing process. Require the exact registered window and reuse
+        // the normal close safety policy rather than dropping running jobs.
+        if !ownsStandaloneProcessLifecycle {
+            guard let context = mainWindowContext(forExactWindowIdentity: candidateWindow),
+                  context.window === candidateWindow,
+                  !hasCommittedMainWindowClose(candidateWindow) else { return false }
+            if closeAlreadyConfirmed || isTerminatingApp { return true }
+            guard let warning = mainWindowCloseWarning(for: candidateWindow) else { return true }
+            let accepted = confirmCloseMainWindow(
+                candidateWindow, warningDefaults: warning.defaults, dontAskAgain: warning.kinds
+            )
+            // The modal alert can run the event loop. Re-check the exact
+            // registered owner before allowing a previously approved close.
+            let stillOwned = mainWindowContexts.values.contains {
+                $0 === context && $0.window === candidateWindow
+            } && !hasCommittedMainWindowClose(candidateWindow)
+            if !accepted || !stillOwned { onCancel?() }
+            return accepted && stillOwned
+        }
+
         // XCTest has no UI for the warn-before-quit dialog and would either block
         // on runModal or have NSApp.terminate kill the test process.
         if isRunningUnderXCTest(ProcessInfo.processInfo.environment) { return true }
@@ -19324,6 +19422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     @discardableResult
     func commitMainWindowClose(_ window: NSWindow) -> Bool {
+        guard ownsStandaloneProcessLifecycle || ownsExactMainWindow(window) else { return false }
         // Tombstone the exact AppKit identity before touching route state. A
         // stale duplicate carrying the same identifier must never close the
         // surviving owner.
@@ -19461,7 +19560,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         closingTabManager.finalizeAllWorkspacesForWindowClose()
         closingTabManager.window = nil
         windowConfigFrames.removeValue(forKey: windowId)
-        publishCmuxWindowLifecycle(name: "window.closed", windowId: windowId, origin: "appkit_close")
+        if ownsStandaloneProcessLifecycle {
+            publishCmuxWindowLifecycle(name: "window.closed", windowId: windowId, origin: "appkit_close")
+        }
         commandPaletteWindowStore.removeWindow(windowId)
         if let store = notificationStore {
             store.clearNotifications(forTabId: windowId)
@@ -19646,7 +19747,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 #endif
 
+    /// Exact AppKit identity, not an identifier string controlled by another
+    /// module. Include controllers in the construction interval before registration.
+    func ownsExactMainWindow(_ window: NSWindow) -> Bool {
+        mainWindowContexts.values.contains { $0.window === window }
+            || mainWindowControllers.contains { $0.window === window }
+    }
+
     func isMainTerminalWindow(_ window: NSWindow) -> Bool {
+        if !ownsStandaloneProcessLifecycle { return ownsExactMainWindow(window) }
         if mainWindowContexts[ObjectIdentifier(window)] != nil {
             return true
         }

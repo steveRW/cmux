@@ -891,6 +891,9 @@ struct ContentView: View {
     let sidebarUnread: SidebarUnreadModel
     let titlebarControlsLayoutModel: TitlebarControlsLayoutModel
     let devicesModel: DevicesPanelViewModel?
+    private let windowDefaults: UserDefaults
+    // Read imperatively; do not turn every notification into a body rebuild.
+    let notificationStore: TerminalNotificationStore
 
     @MainActor
     init(
@@ -899,22 +902,23 @@ struct ContentView: View {
         featureFlags: CmuxFeatureFlags? = nil,
         sidebarUnread: SidebarUnreadModel? = nil,
         titlebarControlsLayoutModel: TitlebarControlsLayoutModel? = nil,
-        devicesModel: DevicesPanelViewModel? = nil
+        devicesModel: DevicesPanelViewModel? = nil,
+        notificationStore: TerminalNotificationStore? = nil,
+        windowDefaults: UserDefaults = .standard
     ) {
         self.updateViewModel = updateViewModel
         self.devicesModel = devicesModel
         self.windowId = windowId
         self.featureFlags = featureFlags ?? .shared
-        self.sidebarUnread = sidebarUnread ?? TerminalNotificationStore.shared.sidebarUnread
+        let notificationStore = notificationStore ?? TerminalNotificationStore.shared
+        self.notificationStore = notificationStore
+        self.windowDefaults = windowDefaults
+        self.sidebarUnread = sidebarUnread ?? notificationStore.sidebarUnread
         self.titlebarControlsLayoutModel = titlebarControlsLayoutModel
             ?? TitlebarControlsLayoutModel()
     }
 
     @EnvironmentObject var tabManager: TabManager
-    // Unread state is read imperatively by actions and passed to leaf observers.
-    // ContentView itself must not observe it: one agent notification would
-    // otherwise rebuild the terminal, sidebar, and window chrome together.
-    var notificationStore: TerminalNotificationStore { .shared }
     @EnvironmentObject var sidebarState: SidebarState
     @EnvironmentObject var sidebarSelectionState: SidebarSelectionState
     @EnvironmentObject var cmuxConfigStore: CmuxConfigStore
@@ -9232,13 +9236,13 @@ struct ContentView: View {
             sidebarMatchTerminalBackground.toggle()
         }
         registry.register(commandId: "palette.enableMinimalMode") {
-            UserDefaults.standard.set(
+            windowDefaults.set(
                 WorkspacePresentationModeSettings.Mode.minimal.rawValue,
                 forKey: WorkspacePresentationModeSettings.modeKey
             )
         }
         registry.register(commandId: "palette.disableMinimalMode") {
-            UserDefaults.standard.set(
+            windowDefaults.set(
                 WorkspacePresentationModeSettings.Mode.standard.rawValue,
                 forKey: WorkspacePresentationModeSettings.modeKey
             )
@@ -10908,7 +10912,7 @@ struct ContentView: View {
     }
 
     private func loadCommandPaletteUsageHistory() -> [String: CommandPaletteUsageEntry] {
-        guard let data = UserDefaults.standard.data(forKey: Self.commandPaletteUsageDefaultsKey) else {
+        guard let data = windowDefaults.data(forKey: Self.commandPaletteUsageDefaultsKey) else {
             return [:]
         }
         return (try? JSONDecoder().decode([String: CommandPaletteUsageEntry].self, from: data)) ?? [:]
@@ -10916,7 +10920,7 @@ struct ContentView: View {
 
     private func persistCommandPaletteUsageHistory(_ history: [String: CommandPaletteUsageEntry]) {
         guard let data = try? JSONEncoder().encode(history) else { return }
-        UserDefaults.standard.set(data, forKey: Self.commandPaletteUsageDefaultsKey)
+        windowDefaults.set(data, forKey: Self.commandPaletteUsageDefaultsKey)
     }
 
     private func recordCommandPaletteUsage(_ commandId: String) {

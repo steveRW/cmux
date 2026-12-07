@@ -485,3 +485,47 @@ agents, drains persistence and can veto on cleanup failure. Do not call
 that path during hosted prepare, or arm the standalone force-exit watchdog.
 A scoped module teardown path must preserve the host's veto contract and
 address asynchronous cleanup without changing shared host policy implicitly.
+
+
+## Original window graph and hosted close boundary
+
+The detached delegate can now accept an explicit settings runtime and retained
+notification collaborator. The original createMainWindow path uses the
+owner's preferences for TabManager typed settings, workspace customization,
+close warnings and initial sidebar geometry, the owner JSON store's file for
+the per-window CmuxConfigStore, and the same defaults for SwiftUI AppStorage.
+ContentView's four explicit standard-defaults reads/writes now use that
+window's store; it reads the explicit notification collaborator without making
+it an observed property. Standalone creation keeps its original config path.
+The actual CmuxMainWindow, MainWindowController, ContentView, TabManager and
+terminal graph remain the original implementation.
+
+Detached creation requires prepared dependencies and explicit shared-owner
+attachment; it does not invoke standalone configure or startup restore,
+socket/mobile activation, global accessory startup scans, update checks or
+whole-process activation. Exact window/controller identity controls
+registration, decoration and close, not a potentially colliding identifier.
+The last-window close uses the original running-work safety policy without
+requesting NSApplication termination. The module quit shortcut passes to
+the host. The app-host regression constructs the real original window using
+an isolated preferences suite and config file, checks manager and config
+identity, rejects a foreign same-identifier window, tests cancel/accept of a
+running-terminal close and retires the original graph without closing the
+sentinel or changing host menu/delegate/activation/defaults identity.
+
+This is an isolated original-app window qualification seam, NOT the
+production hosted principal or independent-host UI qualification. The
+app-host test intentionally reuses the original notification/terminal
+singletons in the isolated original app test process. Hosted config
+parsing, notification persistence/delivery, settings outside this root
+(including default-argument consumers and separately hosted accessories),
+socket marker/password state, other process-wide hooks, full standalone
+service parity, owned history and asynchronous teardown require further
+scoping. Do not register or activate CMux in EP Desktop yet. Native
+compilation and focused test execution are pending.
+
+The focused window regression drives the actual AppKit performClose path for
+both cancellation and confirmation. The modal response is revalidated
+against the exact registered owner before close. Hosted window presentation
+does not request unhide or application activation. Standalone creation
+continues to choose its original notification singleton and config path.
