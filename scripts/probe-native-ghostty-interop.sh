@@ -24,9 +24,17 @@ ditto "$root/Resources/ghostty" "$app/Contents/Resources/ghostty"
 ditto "$root/Resources/ghostty/terminfo" "$app/Contents/Resources/terminfo"
 ln -s "$root/ghostty/include/ghostty.h" "$stage/module/ghostty.h"
 printf '%s\n' 'module GhosttyKit [system] { header "ghostty.h" export * }' > "$stage/module/module.modulemap"
+locale_c="$root/Packages/macOS/CmuxTerminalCore/Sources/CmuxTerminalLocaleC"
+mkdir -p "$stage/locale-module"
+ln -s "$locale_c/include/CmuxTerminalLocaleC.h" "$stage/locale-module/CmuxTerminalLocaleC.h"
+printf '%s\n' 'module CmuxTerminalLocaleC { header "CmuxTerminalLocaleC.h" export * }' > "$stage/locale-module/module.modulemap"
+echo "=== Compile package-local Darwin locale bridge ==="
+xcrun clang -arch "$arch" -mmacosx-version-min=14.0 -Wall -Wextra -Werror \
+  -I "$locale_c/include" -c "$locale_c/CmuxTerminalLocaleC.c" -o "$stage/locale.o"
 echo "=== Compile actual Swift interop and pinned native engine ==="
 xcrun swiftc -swift-version 6 -parse-as-library -target "$arch-apple-macos14.0" \
-  -I "$stage/module" \
+  -I "$stage/module" -I "$stage/locale-module" \
+  "$stage/locale.o" \
   "$root/Packages/macOS/CmuxTerminalCore/Sources/CmuxTerminalCore/Interop/GhosttyRuntimeCInterop.swift" \
   "$root/scripts/native-host-probe/HostedInteropProbe.swift" \
   -Xlinker "$archive" \
@@ -54,6 +62,7 @@ cases = [
     ("bundled-resources", {"CMUX_NATIVE_INTEROP_ENGINE_RESOURCES":str(bundled/"ghostty")}, ["+version"]),
     ("wrong-resource", {}, []),
     ("wrong-numeric", {"LC_NUMERIC":"de_DE.UTF-8"}, []),
+    ("mismatched-time", {}, []),
     ("late", {}, []),
 ]
 passed = 0

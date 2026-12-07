@@ -379,3 +379,16 @@ latched as failed, including if the fixture later repairs its locale.
 Require the exact final case receipt, not exit zero alone. The existing
 tagged standalone build-only verifies original app and surface wiring.
 Neither test has executed on macOS yet; no full application qualification.
+
+### Darwin locale SDK correction
+
+At 559c507c Mac static preflight passed 17/17, but the independent Swift
+compile failed: the macOS 26.5 SDK does not import LC_ALL_MASK or querylocale
+into Swift. A package-local C target now includes xlocale.h explicitly,
+compares all six categories against a separate environment-derived locale,
+and frees it without changing process/thread locale. The independent probe
+compiles and links the same C source used by the app package. A sixth
+fresh-process case changes LC_TIME in the environment without changing the
+process time category and requires refusal plus a latched failure after
+repair. Re-run the original focused command, then the tagged app build.
+No Ghostty dependency or EP policy changes. Native qualification pending.

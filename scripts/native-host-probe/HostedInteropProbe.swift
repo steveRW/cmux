@@ -31,7 +31,7 @@ struct HostedInteropProbe {
             engineResourceDirectory: URL(fileURLWithPath: engineResources, isDirectory: true),
             bundleIdentifier: "com.cmux.native-interop-fixture"
         )
-        let keys = ["LANG", "LANGUAGE", "LC_ALL", "LC_NUMERIC", "NO_COLOR", "SHELL", "GHOSTTY_RESOURCES_DIR"]
+        let keys = ["LANG", "LANGUAGE", "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MESSAGES", "LC_MONETARY", "LC_NUMERIC", "LC_TIME", "NO_COLOR", "SHELL", "GHOSTTY_RESOURCES_DIR"]
         func snapshot() -> [String: String] {
             Dictionary(uniqueKeysWithValues: keys.compactMap { key in env(key).map { (key, $0) } })
         }
@@ -48,6 +48,10 @@ struct HostedInteropProbe {
             sigemptyset(&action.sa_mask)
             action.sa_flags = 0
             require(sigaction(SIGPIPE, &action, nil) == 0, "fixture SIGPIPE established")
+            if mode == "mismatched-time" {
+                require(locale(LC_TIME) != "C", "fixture has non-C time locale")
+                require(setenv("LC_TIME", "C", 1) == 0, "fixture environment differs from process time locale")
+            }
             let before = snapshot()
             let beforeLocale = locale(LC_ALL)
             let selected = mode == "wrong-resource"
@@ -63,11 +67,15 @@ struct HostedInteropProbe {
             require(GhosttyRuntimeCInterop.initialize() == result, "engine init result retained")
             require(snapshot() == before, "host environment preserved")
             require(locale(LC_ALL) == beforeLocale, "host locale preserved")
-            if mode == "wrong-numeric" {
+            if mode == "wrong-numeric" || mode == "mismatched-time" {
                 // Only this disposable test repairs its input after refusal.
                 // A rejected hosted context must not become runnable later.
-                require(setenv("LC_NUMERIC", "C", 1) == 0 && setlocale(LC_ALL, "") != nil,
-                        "fixture corrected its invalid numeric policy")
+                if mode == "wrong-numeric" {
+                    require(setenv("LC_NUMERIC", "C", 1) == 0, "fixture corrected its invalid numeric policy")
+                } else {
+                    require(unsetenv("LC_TIME") == 0, "fixture corrected its mismatched time policy")
+                }
+                require(setlocale(LC_ALL, "") != nil, "fixture reapplied corrected locale")
                 require(GhosttyRuntimeCInterop.initialize() == result, "rejected initialization stays rejected")
             }
             if allowed {

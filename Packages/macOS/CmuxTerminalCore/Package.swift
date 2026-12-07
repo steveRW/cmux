@@ -20,8 +20,13 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "CmuxTerminalLocaleC",
+            publicHeadersPath: "include"
+        ),
+        .target(
             name: "CmuxTerminalCore",
             dependencies: [
+                "CmuxTerminalLocaleC",
                 // The same libghostty the app links; the terminal core's
                 // value types and FFI seam speak the ghostty C types
                 // directly so no translation layer can drift from the

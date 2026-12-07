@@ -1,6 +1,7 @@
 public import Darwin
 public import Foundation
 public import GhosttyKit
+internal import CmuxTerminalLocaleC
 
 // lint:allow free-function — @_silgen_name FFI declaration: the symbol is
 // exported by libghostty without a public header entry, so it must be declared
@@ -86,22 +87,10 @@ public struct GhosttyRuntimeCInterop {
               setlocale(LC_NUMERIC, nil).map({ String(cString: $0) }) == "C"
         else { return false }
 
-        // Resolve the environment into a separate locale object, without
-        // mutating the host's global locale. Its effective categories must
-        // already match the process categories the engine will reapply.
-        guard let candidate = newlocale(LC_ALL_MASK, "", nil) else { return false }
-        defer { freelocale(candidate) }
-        let categories: [(Int32, Int32)] = [
-            (LC_COLLATE, LC_COLLATE_MASK), (LC_CTYPE, LC_CTYPE_MASK),
-            (LC_MESSAGES, LC_MESSAGES_MASK), (LC_MONETARY, LC_MONETARY_MASK),
-            (LC_NUMERIC, LC_NUMERIC_MASK), (LC_TIME, LC_TIME_MASK)
-        ]
-        for (category, mask) in categories {
-            guard let current = setlocale(category, nil),
-                  let expected = querylocale(mask, candidate),
-                  String(cString: current) == String(cString: expected)
-            else { return false }
-        }
+        // The Darwin extended-locale APIs are not all imported into Swift.
+        // Use the package-local C boundary to compare every effective
+        // category without mutating the host's process locale.
+        guard cmux_terminal_locale_matches_environment() else { return false }
 
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: context.resourceDirectory.path, isDirectory: &isDirectory),
