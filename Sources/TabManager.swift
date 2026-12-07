@@ -625,8 +625,7 @@ class TabManager: ObservableObject {
         fileContentChangeCoordinator: FileContentChangeCoordinator? = nil,
         cloudWorkspaceSelection: CloudWorkspaceSelectionState? = nil,
         sshClipboardWriteTrustStore: SSHClipboardWriteTrustStore? = nil,
-        workerExecutableURL: URL = Bundle.main.executableURL
-            ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        workerExecutableURL: URL = GhosttyApp.workerResources.workerExecutableURL
     ) {
         let tabDragTransferRegistry = tabDragTransferRegistry ?? TabDragTransferRegistry()
         self.managedDevicePolicy = managedDevicePolicy

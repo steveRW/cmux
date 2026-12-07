@@ -262,11 +262,48 @@ class GhosttyApp {
     /// namespace enum).
     static let tickNotificationDemand = RenderDemandCounter()
 
+    // The same one-time resource selection feeds every app-owned worker client.
+    // A hosted owner must select it before constructing AppDelegate, TabManager
+    // or the terminal services. There is no late rewrite of a static service.
+    private static let workerResourceSelection = CmuxWorkerResourceSelection()
+
+    static func prepareHostedApplicationResources(
+        engineContext: GhosttyRuntimeCInterop.HostedContext,
+        workerExecutableURL: URL,
+        plainTextExecutableURL: URL
+    ) -> Bool {
+        guard Thread.isMainThread, let hostExecutableURL = Bundle.main.executableURL else {
+            return false
+        }
+        return workerResourceSelection.selectHosted(
+            .init(workerExecutableURL: workerExecutableURL, plainTextExecutableURL: plainTextExecutableURL),
+            hostExecutableURL: hostExecutableURL,
+            prepareEngine: { GhosttyRuntimeCInterop.prepareHostedInitialization(engineContext) }
+        )
+    }
+
+    static var workerResources: CmuxWorkerResourceSelection.Paths {
+        guard let paths = workerResourceSelection.resolve(standalone: {
+            // Never silently select the host executable when the engine has
+            // been prepared outside the original application's resource owner.
+            guard GhosttyRuntimeCInterop.hostedContext == nil else { return nil }
+            return .init(
+                workerExecutableURL: Bundle.main.executableURL
+                    ?? URL(fileURLWithPath: CommandLine.arguments[0]),
+                plainTextExecutableURL: Bundle.main.url(
+                    forResource: "cmux-paste-text-worker", withExtension: nil, subdirectory: "bin"
+                )
+            )
+        }) else {
+            preconditionFailure("CMux application worker resources were not prepared")
+        }
+        return paths
+    }
+
     /// The process-wide pasteboard service (was the `GhosttyPasteboardHelper`
     /// namespace enum).
     static let terminalPasteboard = makeTerminalPasteboard(
-        workerExecutableURL: Bundle.main.executableURL
-            ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        workerExecutableURL: workerResources.workerExecutableURL
     )
 
     /// Constructs the existing single pasteboard service with an explicitly
@@ -344,13 +381,8 @@ class GhosttyApp {
         viewProvider: {
             let preparationService = GhosttyApp.makeTerminalImageTransferPreparation(
                 pasteboardService: GhosttyApp.terminalPasteboard,
-                workerExecutableURL: Bundle.main.executableURL
-                    ?? URL(fileURLWithPath: CommandLine.arguments[0]),
-                plainTextExecutableURL: Bundle.main.url(
-                    forResource: "cmux-paste-text-worker",
-                    withExtension: nil,
-                    subdirectory: "bin"
-                )
+                workerExecutableURL: GhosttyApp.workerResources.workerExecutableURL,
+                plainTextExecutableURL: GhosttyApp.workerResources.plainTextExecutableURL
             )
             return TerminalSurfaceViewFactory(
                 imageTransferPreparation: preparationService,
@@ -778,6 +810,8 @@ class GhosttyApp {
     }
 
     private init() {
+        // Freeze the worker identity before any runtime or surface can use it.
+        _ = Self.workerResources
         initializeGhostty()
     }
 

@@ -10724,7 +10724,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             nativeSSHConnectionBroker: TerminalController.shared.nativeSSHConnectionBroker,
             fileContentChangeCoordinator: self.tabManager?.fileContentChangeCoordinator,
             cloudWorkspaceSelection: cloudWorkspaceCoordinator?.makeSelectionState(),
-            sshClipboardWriteTrustStore: sshClipboardWriteTrustStore
+            sshClipboardWriteTrustStore: sshClipboardWriteTrustStore,
+            workerExecutableURL: self.tabManager?.workerExecutableURL
+                ?? GhosttyApp.workerResources.workerExecutableURL
         )
         tabManager.windowId = windowId
         if let sessionWindowSnapshot {

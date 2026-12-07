@@ -392,3 +392,36 @@ fresh-process case changes LC_TIME in the environment without changing the
 process time category and requires refusal plus a latched failure after
 repair. Re-run the original focused command, then the tagged app build.
 No Ghostty dependency or EP policy changes. Native qualification pending.
+
+
+## Original application worker ownership
+
+At 64f4c3dc the Mac static preflight passed 17/17, the actual signed
+Swift/Darwin/engine interop fixture passed 6/6 cases, and the tagged
+standalone build-only completed in 704 seconds without changing running
+app, daemon or tag state. The actual original application window has not
+been hosted yet. The original AppDelegate.createMainWindow constructs the
+real TabManager, ContentView and CmuxMainWindow. Its worker path had still
+been implicit. Bind the app-owned full and plain-text helpers exactly once
+before any original app services, together with the already-qualified
+engine context. The shared pasteboard/preparation services and default
+TabManager/Workspace constructors all resolve the same selection. The
+original new-window path inherits its bootstrap manager's worker identity.
+Reject late selection, failed engine preparation, missing/nonexecutable
+helpers and aliases (including symlinks and hard links) of the host or each
+other. Standalone resolution keeps the original bundle paths. The hosted
+owner must abort startup if preparation returns false; the getter is an
+invariant, not a recoverable host API. Signature/package containment remains
+an owner/packaging obligation, not a claim of this executable-path check.
+
+Five Swift Testing cases of the exact new resource-selection and test
+sources passed in a minimal isolated Linux Swift 6.2.1 package with the
+CmuxFoundation Swift 6 language/import flags. Native package and original
+app compilation, actual worker invocation and window hosting remain open.
+The next owner must address the original delegate's initializer (session
+launch sentinel, watchdog, theme sync, sudo broker), configure (cloud/auth,
+mobile, automation and global lifecycle observers), register/close (socket,
+window/session persistence) and the many standard defaults and Bundle.main
+consumers before instantiating the original application in the EP process.
+Do not call cmuxApp.main, replace NSApp.delegate, launch the standalone
+composition root, or silently install a second defaults domain globally.

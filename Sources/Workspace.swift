@@ -4324,8 +4324,7 @@ final class Workspace: Identifiable, ObservableObject, FilePreviewTabMetadataHos
         fileContentChangeCoordinator: FileContentChangeCoordinator? = nil,
         nativeSSHConnectionBroker: NativeSSHConnectionBroker = NativeSSHConnectionBroker(),
         restorableAgentIndexProvider: (@MainActor () -> RestorableAgentSessionIndex?)? = nil,
-        workerExecutableURL: URL = Bundle.main.executableURL
-            ?? URL(fileURLWithPath: CommandLine.arguments[0])
+        workerExecutableURL: URL = GhosttyApp.workerResources.workerExecutableURL
     ) {
         let tabDragTransferRegistry = tabDragTransferRegistry ?? TabDragTransferRegistry()
         let resolvedID = id ?? UUID()
