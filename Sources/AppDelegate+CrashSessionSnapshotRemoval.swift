@@ -28,7 +28,7 @@ extension AppDelegate {
         }
         switch primaryOutcome ?? sessionSnapshotStore.loadOutcome(fileURL: primaryURL) {
         case .loaded(let snapshot):
-            Self.clearCrashOnlyPrimarySnapshotRemovalMarker()
+            Self.clearCrashOnlyPrimarySnapshotRemovalMarker(defaults: sessionDefaults)
             guard let prunedSnapshot = SessionPersistencePolicy
                 .pruningCmuxCrashDiagnosticWindows(from: snapshot)
                 .snapshot else {
@@ -45,12 +45,12 @@ extension AppDelegate {
             _ = sessionSnapshotStore.save(prunedSnapshot, fileURL: backupURL)
         case .missing:
             if !preserveExistingBackup,
-               !Self.hasCrashOnlyPrimarySnapshotRemovalMarker(),
+               !Self.hasCrashOnlyPrimarySnapshotRemovalMarker(defaults: sessionDefaults),
                sessionSnapshotStore.preserveNewerSchemaSnapshotBeforeReplacing(fileURL: backupURL) {
                 sessionSnapshotStore.removeSnapshot(fileURL: backupURL)
             }
         case .unusable:
-            Self.clearCrashOnlyPrimarySnapshotRemovalMarker()
+            Self.clearCrashOnlyPrimarySnapshotRemovalMarker(defaults: sessionDefaults)
             // A snapshot from a newer schema (after a downgrade) is unusable
             // here, and the next autosave would replace it. Copy it aside.
             sessionSnapshotStore.preserveNewerSchemaSnapshot(fileURL: primaryURL)

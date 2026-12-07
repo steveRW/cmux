@@ -12,10 +12,7 @@ extension AppDelegate {
     }
 
     private func resolvedSocketListenerConfiguration() -> SocketControlServerConfiguration {
-        return SocketControlServerConfiguration(
-            accessMode: CmuxSettingsFileStore.liveSocketAccessMode(),
-            preferredSocketPath: SocketControlSettings.socketPath()
-        )
+        socketConfigurationProvider()
     }
 
     func socketListenerConfigurationIfEnabled() -> SocketControlServerConfiguration? {

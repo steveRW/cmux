@@ -425,3 +425,29 @@ window/session persistence) and the many standard defaults and Bundle.main
 consumers before instantiating the original application in the EP process.
 Do not call cmuxApp.main, replace NSApp.delegate, launch the standalone
 composition root, or silently install a second defaults domain globally.
+
+
+## Original delegate composition and session ownership
+
+The original AppDelegate now accepts an explicit session repository, the
+matching preferences suite for session geometry/recovery markers, and a
+live socket-configuration provider. Standalone construction retains its
+existing repository identity, defaults, access mode and socket path. The
+original geometry cache, autosave writer, previous-generation recovery and
+crash-only removal paths all use the injected session defaults. The existing
+socket reconciliation route reads the provider at each invocation, retaining
+its original transport, authentication and live-setting behavior. A focused
+app-host regression seeds an isolated backup and recovery marker, exercises
+the original delegate recovery route, checks the process marker is untouched,
+and verifies live socket resolution without binding a socket.
+
+Split the original delegate initialization's process-startup tail from its
+construction and separate the initial window dependency wiring from the
+standalone configure method's service startup. No change to standalone
+startup order, no second window graph, no new principal yet. This is an
+ownership refactor, not permission to construct this delegate in EP Desktop:
+the explicit constructor still runs standalone lifecycle, and other eager
+properties, defaults, file locations, CLI discovery, socket transport state,
+SwiftUI preferences, auth and app-wide hooks remain to be scoped. The
+standalone test defaults swizzle must never be used by the hosted module.
+Native qualification pending.

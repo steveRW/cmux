@@ -1,5 +1,7 @@
 import CMUXAgentLaunch
 import CmuxCore
+import CmuxControlSocket
+import CmuxSettings
 import CmuxFoundation
 import CmuxWorkspaces
 import Darwin
@@ -41,6 +43,61 @@ final class SessionPersistenceTests: XCTestCase {
             bundleIdentifier: bundleIdentifier,
             appSupportDirectory: appSupportDirectory
         )
+    }
+
+    @MainActor
+    func testDelegateSessionAndSocketDependenciesAreOwnerScoped() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-delegate-owner-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let suite = "com.cmuxterm.tests.delegate-owner.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let standardMarker = AppDelegate.hasCrashOnlyPrimarySnapshotRemovalMarker()
+        let previousDelegate = AppDelegate.shared
+        defer {
+            AppDelegate.shared = previousDelegate
+            if let previousDelegate {
+                GhosttyApp.terminalSurfaceRegistry.attachRouteRetirer(previousDelegate)
+            }
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let repository = sessionStore(bundleIdentifier: suite, appSupportDirectory: root)
+        let socketPath = root.appendingPathComponent("owned.sock").path
+        var mode: SocketControlMode = .cmuxOnly
+        let app = AppDelegate(
+            sessionSnapshotStore: repository,
+            sessionDefaults: defaults,
+            socketConfigurationProvider: {
+                SocketControlServerConfiguration(accessMode: mode, preferredSocketPath: socketPath)
+            }
+        )
+        let primary = try XCTUnwrap(app.sessionSnapshotStore.defaultSnapshotFileURL())
+        let backup = try XCTUnwrap(app.sessionSnapshotStore.manualRestoreSnapshotFileURL())
+        XCTAssertTrue(primary.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(root.standardizedFileURL.resolvingSymlinksInPath().path + "/"))
+        XCTAssertEqual(primary, repository.defaultSnapshotFileURL())
+        XCTAssertTrue(backup.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(root.standardizedFileURL.resolvingSymlinksInPath().path + "/"))
+
+        // The original delegate backup/recovery path must read and clear the
+        // injected marker rather than the current process's defaults.
+        let snapshot = makeSnapshot(version: SessionSnapshotSchema.currentVersion)
+        XCTAssertTrue(repository.save(snapshot, fileURL: backup))
+        AppDelegate.markCrashOnlyPrimarySnapshotRemoval(defaults: defaults)
+        app.syncManualRestoreSnapshotCachePruningCrashDiagnostics()
+        XCTAssertNotNil(repository.load(fileURL: backup))
+        XCTAssertTrue(AppDelegate.hasCrashOnlyPrimarySnapshotRemovalMarker(defaults: defaults))
+        XCTAssertTrue(repository.save(snapshot, fileURL: primary))
+        app.syncManualRestoreSnapshotCachePruningCrashDiagnostics()
+        XCTAssertFalse(AppDelegate.hasCrashOnlyPrimarySnapshotRemovalMarker(defaults: defaults))
+        XCTAssertEqual(AppDelegate.hasCrashOnlyPrimarySnapshotRemovalMarker(), standardMarker)
+
+        // Resolution follows live owner configuration without binding a socket
+        // or mutating the existing application listener.
+        let config = try XCTUnwrap(app.socketListenerConfigurationIfEnabled())
+        XCTAssertEqual(config.preferredSocketPath, socketPath)
+        XCTAssertEqual(config.accessMode, .cmuxOnly)
+        mode = .off
+        XCTAssertNil(app.socketListenerConfigurationIfEnabled())
     }
 
     @MainActor

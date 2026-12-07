@@ -1326,14 +1326,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     var sessionSnapshotOverwriteGuard: SessionSnapshotOverwriteGuard?
     /// Session snapshot persistence (CmuxSession); composition-root owned.
     /// `nonisolated` because the autosave write block runs on `sessionPersistenceQueue`.
-    nonisolated let sessionSnapshotStore: any SessionSnapshotStoring<AppSessionSnapshot> = SessionSnapshotRepository(
-        schemaVersion: SessionSnapshotSchema.currentVersion,
-        bundleIdentifier: Bundle.main.bundleIdentifier,
-        decoderUserInfo: [.cmuxTrustedPersistedSessionSnapshot: true]
-    )
+    nonisolated let sessionSnapshotStore: any SessionSnapshotStoring<AppSessionSnapshot>
+    /// The session geometry, recovery markers and repository must all belong
+    /// to the same application owner, not implicitly to the process bundle.
+    let sessionDefaults: UserDefaults
+    /// Live socket settings are read through the owner at every reconciliation.
+    let socketConfigurationProvider: () -> SocketControlServerConfiguration
     private lazy var sessionSnapshotPersistenceWriter = SessionSnapshotPersistenceWriter(
         store: sessionSnapshotStore,
-        queue: sessionPersistenceQueue
+        queue: sessionPersistenceQueue,
+        defaults: sessionDefaults
     )
     private lazy var sessionAutosaveCoordinator = SessionAutosaveCoordinator(
         isTerminatingApp: { [weak self] in self?.isTerminatingApp ?? true },
@@ -1501,7 +1503,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 #endif
 
-    override init() {
+    override convenience init() {
+        self.init(
+            sessionSnapshotStore: SessionSnapshotRepository<AppSessionSnapshot>(
+                schemaVersion: SessionSnapshotSchema.currentVersion,
+                bundleIdentifier: Bundle.main.bundleIdentifier,
+                decoderUserInfo: [.cmuxTrustedPersistedSessionSnapshot: true]
+            ),
+            sessionDefaults: .standard,
+            socketConfigurationProvider: {
+                SocketControlServerConfiguration(
+                    accessMode: CmuxSettingsFileStore.liveSocketAccessMode(),
+                    preferredSocketPath: SocketControlSettings.socketPath()
+                )
+            }
+        )
+    }
+
+    /// Explicit session and socket dependencies, with the original standalone
+    /// lifecycle unchanged. This is not a hosted application entry point.
+    init(
+        sessionSnapshotStore: any SessionSnapshotStoring<AppSessionSnapshot>,
+        sessionDefaults: UserDefaults,
+        socketConfigurationProvider: @escaping () -> SocketControlServerConfiguration
+    ) {
+        self.sessionSnapshotStore = sessionSnapshotStore
+        self.sessionDefaults = sessionDefaults
+        self.socketConfigurationProvider = socketConfigurationProvider
         cloudBannerDismissalStore = CloudBannerDismissalStore(defaults: .standard)
         sshClipboardWriteTrustStore = SSHClipboardWriteTrustStore(defaults: .standard)
         let fileManager = FileManager.default
@@ -1580,6 +1608,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
         )
         super.init()
+        startStandaloneDelegateLifecycle()
+    }
+
+    /// Standalone process startup. Do not call this from a future hosted owner.
+    private func startStandaloneDelegateLifecycle() {
         // Capture the prior process before composition-root wiring begins. The
         // later configure/didFinish hooks remain idempotent fallbacks for
         // delegate lifecycles that bypass the normal SwiftUI path.
@@ -1830,8 +1863,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             SystemWideHotkeySettings.reset()
             KeyboardShortcutSettings.resetAll()
             if TestProcessDefaults.isolatedDomainName == nil {
-                Self.removeLegacyPersistedWindowGeometry()
-                UserDefaults.standard.removeObjectIfPresent(
+                Self.removeLegacyPersistedWindowGeometry(defaults: sessionDefaults)
+                sessionDefaults.removeObjectIfPresent(
                     forKey: Self.persistedWindowGeometryDefaultsKey
                 )
             }
@@ -2652,7 +2685,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         ClosedItemHistoryStore.shared.flushPendingSaves()
     }
 
-    func configure(
+    /// Wires the original window composition and collaborators without
+    /// starting account, network, automation or process lifecycle services.
+    /// The caller must establish the application's other runtime prerequisites.
+    private func adoptWindowComposition(
         tabManager: TabManager,
         notificationStore: TerminalNotificationStore,
         sidebarState: SidebarState,
@@ -2662,13 +2698,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         cloudWorkspaceCoordinator: CloudWorkspaceCoordinator,
         cloudWorkspaceOperationController: CloudWorkspaceOperationController,
         newMachineSheetPresenter: any NewMachineSheetPresenting,
-        automationEngine: AutomationEngine,
         browserDataImportCoordinator: BrowserDataImportCoordinator,
-        computerUseRuntimeService: ComputerUseRuntimeService,
-        devicesRegistry: DeviceSurfaceProviderRegistry? = nil,
-        computersService: HiveComputersService? = nil
+        computerUseRuntimeService: ComputerUseRuntimeService
     ) {
-        captureSessionLaunchStateIfNeeded()
         self.tabManager = tabManager
         if let tabDragTransferRegistryStorage {
             precondition(
@@ -2692,6 +2724,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         self.newMachineSheetPresenter = newMachineSheetPresenter
         self.browserDataImportCoordinator = browserDataImportCoordinator
         self.computerUseRuntimeService = computerUseRuntimeService
+    }
+
+    /// Standalone composition and service startup. Hosted activation must
+    /// use an explicitly scoped service graph, not invoke this wholesale.
+    func configure(
+        tabManager: TabManager,
+        notificationStore: TerminalNotificationStore,
+        sidebarState: SidebarState,
+        settingsRuntime: SettingsRuntime,
+        auth: MacAuthComposition,
+        cloudMachinePinStore: CloudMachinePinStore,
+        cloudWorkspaceCoordinator: CloudWorkspaceCoordinator,
+        cloudWorkspaceOperationController: CloudWorkspaceOperationController,
+        newMachineSheetPresenter: any NewMachineSheetPresenting,
+        automationEngine: AutomationEngine,
+        browserDataImportCoordinator: BrowserDataImportCoordinator,
+        computerUseRuntimeService: ComputerUseRuntimeService,
+        devicesRegistry: DeviceSurfaceProviderRegistry? = nil,
+        computersService: HiveComputersService? = nil
+    ) {
+        captureSessionLaunchStateIfNeeded()
+        adoptWindowComposition(
+            tabManager: tabManager,
+            notificationStore: notificationStore,
+            sidebarState: sidebarState,
+            settingsRuntime: settingsRuntime,
+            auth: auth,
+            cloudMachinePinStore: cloudMachinePinStore,
+            cloudWorkspaceCoordinator: cloudWorkspaceCoordinator,
+            cloudWorkspaceOperationController: cloudWorkspaceOperationController,
+            newMachineSheetPresenter: newMachineSheetPresenter,
+            browserDataImportCoordinator: browserDataImportCoordinator,
+            computerUseRuntimeService: computerUseRuntimeService
+        )
         let cloudUploader = CloudTelemetryUploader(
             auth: auth.coordinator, baseURL: CloudTelemetryUploader.telemetryBaseURL, client: .current()
         )
@@ -3834,7 +3900,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private func prepareStartupSessionSnapshotIfNeeded() {
         guard !didPrepareStartupSessionSnapshot else { return }
         didPrepareStartupSessionSnapshot = true
-        Self.removeLegacyPersistedWindowGeometry()
+        Self.removeLegacyPersistedWindowGeometry(defaults: sessionDefaults)
 
         let environment = ProcessInfo.processInfo.environment
         if !isRunningUnderXCTest(environment), !isRunningUnderXCTestCached {
@@ -3878,7 +3944,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
               !didHandleExplicitOpenIntentAtStartup,
               !isRunningUnderXCTest(ProcessInfo.processInfo.environment),
               !previousSessionLaunchWasUnclean,
-              !Self.hasCrashOnlyPrimarySnapshotRemovalMarker(),
+              !Self.hasCrashOnlyPrimarySnapshotRemovalMarker(defaults: sessionDefaults),
               let primaryURL = sessionSnapshotStore.defaultSnapshotFileURL(),
               let backupURL = sessionSnapshotStore.manualRestoreSnapshotFileURL() else {
             return false
@@ -3930,7 +3996,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             primaryOutcome: primaryOutcome,
             recoversMissingPrimary: Self.shouldRecoverMissingPrimarySessionSnapshot(
                 previousLaunchWasUnclean: previousSessionLaunchWasUnclean,
-                crashOnlyPrimarySnapshotRemovalMarker: Self.hasCrashOnlyPrimarySnapshotRemovalMarker()
+                crashOnlyPrimarySnapshotRemovalMarker: Self.hasCrashOnlyPrimarySnapshotRemovalMarker(defaults: sessionDefaults)
             )
         )
     }
@@ -3960,7 +4026,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case .missing:
             if Self.shouldRecoverMissingPrimarySessionSnapshot(
                 previousLaunchWasUnclean: previousSessionLaunchWasUnclean,
-                crashOnlyPrimarySnapshotRemovalMarker: Self.hasCrashOnlyPrimarySnapshotRemovalMarker()
+                crashOnlyPrimarySnapshotRemovalMarker: Self.hasCrashOnlyPrimarySnapshotRemovalMarker(defaults: sessionDefaults)
             ) {
                 return loadManualRestoreSessionSnapshotPruningCrashDiagnostics()
             }
@@ -3995,7 +4061,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
-    private func persistedWindowGeometry(defaults: UserDefaults = .standard) -> PersistedWindowGeometry? {
+    private func persistedWindowGeometry() -> PersistedWindowGeometry? {
+        let defaults = sessionDefaults
         Self.removeLegacyPersistedWindowGeometry(defaults: defaults)
         guard let data = defaults.data(forKey: Self.persistedWindowGeometryDefaultsKey) else {
             return nil
@@ -4009,9 +4076,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private func persistWindowGeometry(
         frame: SessionRectSnapshot?,
-        display: SessionDisplaySnapshot?,
-        defaults: UserDefaults = .standard
+        display: SessionDisplaySnapshot?
     ) {
+        let defaults = sessionDefaults
         Self.removeLegacyPersistedWindowGeometry(defaults: defaults)
         guard let data = Self.encodedPersistedWindowGeometryData(frame: frame, display: display) else {
             return
