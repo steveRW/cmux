@@ -555,3 +555,27 @@ This does not yet qualify actual closed-panel/window recording or recovery in
 an independent host. Chief feature gating, notification observation, restorable
 agent index, storage packaging, and asynchronous teardown still require review.
 Native compilation and actual test execution of this change are pending.
+
+
+## Notification focus and hook configuration ownership
+
+At 9b70117f the Mac passed the complete selected static recipe (17/17),
+including four Swift files, and original application/test build-for-testing
+with exit 0. No app-host tests executed. The existing notification focus
+policy now resolves the attached detached owner's session defaults for the
+suppress-when-focused and sound-when-focused preferences. The focused-window
+check for a detached owner uses exact owned AppKit identity rather than the
+standalone identifier convention. The existing standalone focus behavior is
+unchanged. Desktop hook resolution uses the owner's window config, or the
+owner's prepared global JSON path when no window context exists. An unprepared
+detached owner fails closed; no fallback to standalone config. A detached
+hook request resuming after an await refuses a changed attached owner.
+
+The original-window regression adds deterministic owned/foreign-same-ID,
+inactive and absent-window focus checks and validates owner defaults and
+hook path selection. The detached-construction regression checks an unprepared
+owner cannot resolve standalone hook configuration. This is a policy seam,
+not a fully hosted notification service: feed/tombstone persistence, shared
+notification store construction, native OS authorization/delivery, Dock badge,
+phone forwarding, sound resources and async teardown still need ownership.
+Native compilation and test execution are pending.

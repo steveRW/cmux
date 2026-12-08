@@ -1,3 +1,4 @@
+import AppKit
 import CmuxSettings
 import Foundation
 
@@ -28,6 +29,26 @@ extension TerminalNotificationStore {
         return focusState.isFocusedSurfaceArrival
     }
 
+    // Only the attached CMux application's policy settings apply in the
+    // detached window graph. Standalone keeps its existing defaults domain.
+    var notificationFocusPolicyDefaults: UserDefaults {
+        if let owner = AppDelegate.shared, !owner.ownsStandaloneProcessLifecycle {
+            return owner.sessionDefaults
+        }
+        return .standard
+    }
+
+    /// A foreign host window must not suppress CMux notifications merely by
+    /// having the same identifier. Explicit inputs also permit a deterministic
+    /// regression without activating the test application.
+    static func detachedNotificationWindowIsFocused(
+        owner: AppDelegate, keyWindow: NSWindow?, isApplicationActive: Bool
+    ) -> Bool {
+        guard !owner.ownsStandaloneProcessLifecycle,
+              isApplicationActive, let keyWindow else { return false }
+        return owner.ownsExactMainWindow(keyWindow)
+    }
+
     func notificationFocusState(
         tabId: UUID,
         surfaceId: UUID?
@@ -38,8 +59,19 @@ extension TerminalNotificationStore {
             ?? appDelegate?.tabManagerFor(tabId: tabId)
             ?? appDelegate?.tabManager
         let focusedSurfaceId = tabManager?.focusedSurfaceId(for: tabId)
+        let isAppFocused: Bool
+        if let owner = appDelegate, !owner.ownsStandaloneProcessLifecycle {
+            let keyWindow = NSApp.keyWindow
+            isAppFocused = Self.detachedNotificationWindowIsFocused(
+                owner: owner,
+                keyWindow: keyWindow?.isKeyWindow == true ? keyWindow : nil,
+                isApplicationActive: NSApp.isActive
+            )
+        } else {
+            isAppFocused = AppFocusState.isAppFocused()
+        }
         return NotificationFocusState(
-            isAppFocused: AppFocusState.isAppFocused(),
+            isAppFocused: isAppFocused,
             isActiveTab: tabManager?.selectedTabId == tabId,
             isFocusedSurface: surfaceId == nil || focusedSurfaceId == surfaceId,
             workspace: tabManager?.workspacesById[tabId],

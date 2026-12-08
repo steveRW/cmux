@@ -78,6 +78,9 @@ final class SessionPersistenceTests: XCTestCase {
             lifecycleOwnership: .detachedModule
         )
         XCTAssertFalse(app.ownsStandaloneProcessLifecycle)
+        XCTAssertNil(TerminalNotificationStore.notificationHookGlobalConfigPath(
+            owner: app, manager: nil
+        ))
         XCTAssertTrue(AppDelegate.shared === previousDelegate)
         XCTAssertTrue(NSApp.delegate === processDelegate)
         XCTAssertTrue(NSApp.mainMenu === processMenu)
@@ -244,6 +247,25 @@ final class SessionPersistenceTests: XCTestCase {
         // Same identifier is not authority to decorate, register or close.
         sentinel.identifier = window.identifier
         XCTAssertFalse(app.isMainTerminalWindow(sentinel))
+        XCTAssertTrue(notifications.notificationFocusPolicyDefaults === defaults)
+        XCTAssertTrue(TerminalNotificationStore.detachedNotificationWindowIsFocused(
+            owner: app, keyWindow: window, isApplicationActive: true
+        ))
+        XCTAssertFalse(TerminalNotificationStore.detachedNotificationWindowIsFocused(
+            owner: app, keyWindow: sentinel, isApplicationActive: true
+        ))
+        XCTAssertFalse(TerminalNotificationStore.detachedNotificationWindowIsFocused(
+            owner: app, keyWindow: window, isApplicationActive: false
+        ))
+        XCTAssertFalse(TerminalNotificationStore.detachedNotificationWindowIsFocused(
+            owner: app, keyWindow: nil, isApplicationActive: true
+        ))
+        XCTAssertEqual(TerminalNotificationStore.notificationHookGlobalConfigPath(
+            owner: app, manager: manager
+        ), configURL.path)
+        XCTAssertEqual(TerminalNotificationStore.notificationHookGlobalConfigPath(
+            owner: app, manager: nil
+        ), configURL.path)
         XCTAssertFalse(app.closeWindowWithConfirmation(sentinel))
         XCTAssertFalse(app.commitMainWindowClose(sentinel))
         XCTAssertFalse(controller.windowShouldClose(sentinel))

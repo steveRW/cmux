@@ -1569,7 +1569,7 @@ final class TerminalNotificationStore: ObservableObject {
         let focusState = notificationFocusState(tabId: request.tabId, surfaceId: request.surfaceId)
         let shouldSuppressExternalDelivery = Self.shouldSuppressExternalDelivery(
             focusState,
-            suppressWhenAppFocused: Self.isSuppressWhenAppFocusedEnabled()
+            suppressWhenAppFocused: Self.isSuppressWhenAppFocusedEnabled(defaults: notificationFocusPolicyDefaults)
         )
         let isFocusedSurfaceArrival = focusState.isFocusedSurfaceArrival
         // Only the exact focused pane holds the workspace in place;
@@ -1722,7 +1722,7 @@ final class TerminalNotificationStore: ObservableObject {
     /// `willPresent` after the user focused that pane. It then presents without
     /// sound, like a notification that arrives while the pane is focused.
     func keepsPresentedNotificationQuiet(userInfo: [AnyHashable: Any]) -> Bool {
-        guard !NotificationSoundSettings.soundWhenFocused(),
+        guard !NotificationSoundSettings.soundWhenFocused(defaults: notificationFocusPolicyDefaults),
               let tabId = (userInfo["tabId"] as? String).flatMap(UUID.init(uuidString:)) else {
             return false
         }
@@ -1751,7 +1751,7 @@ final class TerminalNotificationStore: ObservableObject {
                     notification,
                     isFocusedSurfaceArrival
                         ? effects.keepingFocusedPaneQuiet(
-                            soundWhenFocused: NotificationSoundSettings.soundWhenFocused()
+                            soundWhenFocused: NotificationSoundSettings.soundWhenFocused(defaults: notificationFocusPolicyDefaults)
                         )
                         : effects
                 )

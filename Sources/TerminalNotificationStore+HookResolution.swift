@@ -1,6 +1,22 @@
 import Foundation
 
 extension TerminalNotificationStore {
+    /// Resolve the global hook file from the original CMux owner. A detached
+    /// owner that has not prepared its config must fail closed, never use the
+    /// standalone global configuration.
+    static func notificationHookGlobalConfigPath(
+        owner: AppDelegate, manager: TabManager?
+    ) -> String? {
+        if let manager,
+           let path = owner.mainWindowContext(for: manager)?.cmuxConfigStore?.globalConfigPath {
+            return path
+        }
+        if !owner.ownsStandaloneProcessLifecycle {
+            return owner.settingsRuntime?.jsonStore.fileURL.path
+        }
+        return CmuxConfigStore.defaultGlobalConfigPath()
+    }
+
     /// Registers dismissible policy work before resolving callback-time hooks,
     /// then resolves the live destination once for routing, suppression, and
     /// default-title selection. Other callers keep synchronous no-hook
@@ -38,10 +54,9 @@ extension TerminalNotificationStore {
         }
             ?? appDelegate.tabManagerFor(tabId: initialTarget.tabId)
             ?? appDelegate.tabManager
-        let globalConfigPath = initialManager.flatMap {
-            appDelegate.mainWindowContext(for: $0)?.cmuxConfigStore?.globalConfigPath
-        }
-            ?? CmuxConfigStore.defaultGlobalConfigPath()
+        guard let globalConfigPath = Self.notificationHookGlobalConfigPath(
+            owner: appDelegate, manager: initialManager
+        ) else { return }
         let policyRequestId = beginDesktopNotificationHookResolution(
             tabId: initialTarget.tabId,
             surfaceId: initialTarget.surfaceId,
@@ -61,6 +76,9 @@ extension TerminalNotificationStore {
             globalConfigPath: globalConfigPath
         )
         guard !Task.isCancelled else { return }
+        guard appDelegate.ownsStandaloneProcessLifecycle || AppDelegate.shared === appDelegate else {
+            return
+        }
         guard let target = appDelegate.agentNotificationDeliveryTarget(
                 claimedTabId: tabId,
                 surfaceId: surfaceId
