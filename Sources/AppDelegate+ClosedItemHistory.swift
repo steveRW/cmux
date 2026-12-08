@@ -2,7 +2,7 @@ import AppKit
 
 extension AppDelegate {
     func clearRecentlyClosedHistory(preferredTabManager: TabManager? = nil) {
-        ClosedItemHistoryStore.shared.removeAll()
+        self.closedItemHistoryStore.removeAll()
 
         for manager in liveWorkspaceIdentityTabManagers(preferredTabManager: preferredTabManager) {
             manager.clearRecentlyClosedBrowserPanelHistory()
@@ -16,7 +16,7 @@ extension AppDelegate {
     ) -> Bool {
         var failedStoreRecordIds: Set<UUID> = []
         let restoreStoreItem: (Date?) -> Bool = { cutoff in
-            ClosedItemHistoryStore.shared.restoreFirstRestorable(
+            self.closedItemHistoryStore.restoreFirstRestorable(
                 newerThan: cutoff,
                 excluding: failedStoreRecordIds,
                 onFailure: { failedStoreRecordIds.insert($0) },
@@ -123,8 +123,8 @@ extension AppDelegate {
                 hasLivePanels: hasLivePanels
             ) else {
                 if let originalWindowId {
-                    ClosedItemHistoryStore.shared.remapWorkspaceWindowIds(from: windowId, to: originalWindowId)
-                    ClosedItemHistoryStore.shared.flushPendingSaves()
+                    self.closedItemHistoryStore.remapWorkspaceWindowIds(from: windowId, to: originalWindowId)
+                    self.closedItemHistoryStore.flushPendingSaves()
                 }
                 discardMainWindowWithoutClosedHistory(windowId: windowId)
                 return false
@@ -144,7 +144,7 @@ extension AppDelegate {
         preferredTabManager: TabManager? = nil,
         shouldActivate: Bool = true
     ) -> Bool {
-        guard let removed = ClosedItemHistoryStore.shared.removeRecord(id: id) else {
+        guard let removed = self.closedItemHistoryStore.removeRecord(id: id) else {
             return false
         }
 
@@ -156,7 +156,7 @@ extension AppDelegate {
             return true
         }
 
-        ClosedItemHistoryStore.shared.insert(removed.record, at: removed.index)
+        self.closedItemHistoryStore.insert(removed.record, at: removed.index)
         return false
     }
 

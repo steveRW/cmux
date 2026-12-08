@@ -178,10 +178,53 @@ final class SessionPersistenceTests: XCTestCase {
         // Reuse the original notification singleton in this isolated original-app
         // test process. A real module must provide its own fully scoped graph.
         let notifications = TerminalNotificationStore.shared
-        XCTAssertTrue(app.prepareDetachedWindowComposition(settingsRuntime: runtime, notificationStore: notifications))
-        XCTAssertFalse(app.prepareDetachedWindowComposition(settingsRuntime: runtime, notificationStore: notifications))
+        let previousHistory = ClosedItemHistoryStore.shared
+        let previousHistoryRevision = previousHistory.revision
+        let historyURL = root.appendingPathComponent("closed-item-history.json")
+        let ownedHistory = ClosedItemHistoryStore(
+            capacity: ClosedItemHistoryStore.defaultTotalCapacity,
+            workspaceCapacity: ClosedItemHistoryStore.defaultWorkspaceCapacity,
+            fileURL: historyURL,
+            loadsPersistedRecordsSynchronously: true,
+            persistsRecordsSynchronously: true
+        )
+        XCTAssertTrue(app.prepareDetachedWindowComposition(
+            settingsRuntime: runtime, notificationStore: notifications,
+            closedItemHistoryStore: ownedHistory
+        ))
+        XCTAssertFalse(app.prepareDetachedWindowComposition(
+            settingsRuntime: runtime, notificationStore: notifications,
+            closedItemHistoryStore: ownedHistory
+        ))
         XCTAssertTrue(AppDelegate.shared === previousDelegate)
+        XCTAssertTrue(ClosedItemHistoryStore.shared === previousHistory)
+        XCTAssertTrue(app.closedItemHistoryStore === ownedHistory)
         AppDelegate.shared = app
+        XCTAssertTrue(ClosedItemHistoryStore.shared === ownedHistory)
+
+        // Exercise the same shared entry point used by original workspace and
+        // panel history callers, with an explicitly owned persistence file.
+        let historyWindow = try XCTUnwrap(makeSnapshot(version: SessionSnapshotSchema.currentVersion).windows.first)
+        let historyID = UUID()
+        ClosedItemHistoryStore.shared.push(.window(ClosedWindowHistoryEntry(
+            windowId: historyID, snapshot: historyWindow
+        )))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: historyURL.path))
+        let reloaded = ClosedItemHistoryStore(
+            fileURL: historyURL, loadsPersistedRecordsSynchronously: true
+        )
+        // Inspect the independently loaded record without consuming it or
+        // letting a second store write the same persistence file.
+        var didReadOwnedRecord = false
+        XCTAssertFalse(reloaded.restoreFirstRestorable(using: { entry in
+            if case .window(let window) = entry, window.windowId == historyID {
+                didReadOwnedRecord = true
+            }
+            return false
+        }))
+        XCTAssertTrue(didReadOwnedRecord)
+        XCTAssertEqual(reloaded.menuSnapshot().totalItemCount, 1)
+        XCTAssertEqual(previousHistory.revision, previousHistoryRevision)
         let id = app.createMainWindow(initialWorkingDirectory: root.path, shouldActivate: false)
         ownedWindowId = id
         let window = try XCTUnwrap(app.windowForMainWindowId(id) as? CmuxMainWindow)
@@ -232,6 +275,10 @@ final class SessionPersistenceTests: XCTestCase {
         XCTAssertTrue(NSApp.mainMenu === hostMenu)
         XCTAssertEqual(NSApp.activationPolicy(), hostActivation)
         XCTAssertTrue(UserDefaults.standard === hostDefaults)
+        XCTAssertTrue(ClosedItemHistoryStore.shared === ownedHistory)
+        XCTAssertEqual(previousHistory.revision, previousHistoryRevision)
+        AppDelegate.shared = previousDelegate
+        XCTAssertTrue(ClosedItemHistoryStore.shared === previousHistory)
     }
 #endif
 

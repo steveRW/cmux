@@ -155,7 +155,15 @@ final class ClosedItemHistoryStore: ObservableObject {
     /// allowing persisted panel snapshots to grow for the life of the file.
     static let defaultTotalCapacity = 500
     static let defaultWorkspaceCapacity = 100
-    static let shared = ClosedItemHistoryStore(
+    // Standalone retains its original lazy, process-identity store. The
+    // original window graph's existing shared call sites resolve the attached
+    // CMux owner instead; they must never fall back to standalone history
+    // while an explicitly detached owner is attached.
+    static var shared: ClosedItemHistoryStore {
+        AppDelegate.shared?.closedItemHistoryStore ?? standaloneShared
+    }
+
+    static let standaloneShared = ClosedItemHistoryStore(
         capacity: defaultTotalCapacity,
         workspaceCapacity: defaultWorkspaceCapacity,
         fileURL: defaultHistoryFileURL()

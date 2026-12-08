@@ -529,3 +529,29 @@ both cancellation and confirmation. The modal response is revalidated
 against the exact registered owner before close. Hosted window presentation
 does not request unhide or application activation. Standalone creation
 continues to choose its original notification singleton and config path.
+
+
+## Original closed-item history ownership
+
+At 46db3b13 the Mac passed static preflight 17/17 and the actual original
+application and test target build-for-testing (exit 0). No native tests ran.
+The detached window composition now requires an explicitly retained history
+store in addition to settings and notifications. Original shared history call
+sites resolve through the already attached CMux AppDelegate; the standalone
+store retains its original lazy bundle-derived file path. Direct delegate
+operations use that delegate's own store. An attached detached delegate without
+prepared history is an invariant failure, not permission to read standalone
+history. The module owner must supply an isolated persistence file and keep the
+attached CMux delegate alive until its window graph and asynchronous callers
+are quiescent. This is the existing single attached CMux owner, not support
+for multiple concurrent CMux application owners or a new process policy.
+The original history algorithms,
+capacity, restore and persistence paths remain unchanged.
+
+The existing focused window regression now also checks the explicit history
+identity, persistence to a disposable file, reload, and preservation of the
+previous standalone history revision and shared identity after detachment.
+This does not yet qualify actual closed-panel/window recording or recovery in
+an independent host. Chief feature gating, notification observation, restorable
+agent index, storage packaging, and asynchronous teardown still require review.
+Native compilation and actual test execution of this change are pending.

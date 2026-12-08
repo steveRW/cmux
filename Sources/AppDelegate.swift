@@ -1341,6 +1341,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// The session geometry, recovery markers and repository must all belong
     /// to the same application owner, not implicitly to the process bundle.
     let sessionDefaults: UserDefaults
+    private var detachedClosedItemHistoryStore: ClosedItemHistoryStore?
+    var closedItemHistoryStore: ClosedItemHistoryStore {
+        if ownsStandaloneProcessLifecycle {
+            return ClosedItemHistoryStore.standaloneShared
+        }
+        guard let detachedClosedItemHistoryStore else {
+            preconditionFailure("Detached CMux history must be prepared by its owner")
+        }
+        return detachedClosedItemHistoryStore
+    }
     /// Live socket settings are read through the owner at every reconciliation.
     let socketConfigurationProvider: () -> SocketControlServerConfiguration
     private lazy var sessionSnapshotPersistenceWriter = SessionSnapshotPersistenceWriter(
@@ -2381,7 +2391,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     restorableAgentIndex: indexesForQuit.restorableAgentIndex,
                     surfaceResumeBindingIndex: indexesForQuit.surfaceResumeBindingIndex
                 )
-                ClosedItemHistoryStore.shared.flushPendingSaves()
+                self.closedItemHistoryStore.flushPendingSaves()
                 self.terminateCleanupPhase = .agentTermination
                 if savedForQuit {
                     await self.terminateAgentProcessesBeforeQuit(index: indexesForQuit.restorableAgentIndex)
@@ -2432,7 +2442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                             includeScrollback: true,
                             removeWhenEmpty: false
                         )
-                        ClosedItemHistoryStore.shared.flushPendingSaves()
+                        self.closedItemHistoryStore.flushPendingSaves()
                     }
                     self.terminationWatchdog?.arm()
                     self.replyToTerminateOnce(true)
@@ -2664,7 +2674,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if needsTerminationSnapshotBackstop {
             _ = saveSessionSnapshotIncludingProcessDetectedIndexes(includeScrollback: true, removeWhenEmpty: false)
         }
-        ClosedItemHistoryStore.shared.flushPendingSaves()
+        self.closedItemHistoryStore.flushPendingSaves()
         terminationWatchdog?.arm()
         sentryStopMemoryContextRefresh()
         // Plain quit detaches local ssh clients; explicit close already killed marked sessions.
@@ -2722,25 +2732,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             includeScrollback: true,
             removeWhenEmpty: false
         )
-        ClosedItemHistoryStore.shared.flushPendingSaves()
+        self.closedItemHistoryStore.flushPendingSaves()
     }
 
-    /// Provides the explicit settings/config and notification dependencies for
-    /// the detached original window graph. Does not publish a shared delegate,
+    /// Provides the explicit settings/config, notification and history
+    /// dependencies for the detached original window graph. Does not publish a shared delegate,
     /// start services or claim the host's application lifecycle. The caller
     /// retains the notification store and establishes the module-owned graph
     /// before opening windows. Currently used for isolated qualification.
     @discardableResult
     func prepareDetachedWindowComposition(
         settingsRuntime: SettingsRuntime,
-        notificationStore: TerminalNotificationStore
+        notificationStore: TerminalNotificationStore,
+        closedItemHistoryStore: ClosedItemHistoryStore
     ) -> Bool {
         guard !ownsStandaloneProcessLifecycle,
               self.settingsRuntime == nil,
               self.notificationStore == nil,
+              detachedClosedItemHistoryStore == nil,
               mainWindowContexts.isEmpty else { return false }
         self.settingsRuntime = settingsRuntime
         self.notificationStore = notificationStore
+        detachedClosedItemHistoryStore = closedItemHistoryStore
         // Standalone startup recovery and cloud welcome are not the detached
         // window graph's responsibility. Hosted recovery will be explicit.
         didAttemptStartupSessionRestore = true
@@ -4478,8 +4491,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         if let originalWindowId = snapshot.windowId,
            originalWindowId != context.windowId {
-            ClosedItemHistoryStore.shared.remapWorkspaceWindowIds(from: originalWindowId, to: context.windowId)
-            ClosedItemHistoryStore.shared.flushPendingSaves()
+            self.closedItemHistoryStore.remapWorkspaceWindowIds(from: originalWindowId, to: context.windowId)
+            self.closedItemHistoryStore.flushPendingSaves()
         }
         context.sidebarState.setVisible(snapshot.sidebar.isVisible)
         context.sidebarState.persistedWidth = CGFloat(
@@ -4781,7 +4794,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                     restorableAgentIndex: resumeIndexes.restorableAgentIndex,
                     surfaceResumeBindingIndex: resumeIndexes.surfaceResumeBindingIndex
                 )
-                ClosedItemHistoryStore.shared.flushPendingSaves()
+                self.closedItemHistoryStore.flushPendingSaves()
             }
         }
         lifecycleSnapshotObservers.append(powerOffObserver)
@@ -4795,7 +4808,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 guard let self else { return }
                 if self.isTerminatingApp {
                     _ = self.saveSessionSnapshotIncludingProcessDetectedIndexes(includeScrollback: true, removeWhenEmpty: false)
-                    ClosedItemHistoryStore.shared.flushPendingSaves()
+                    self.closedItemHistoryStore.flushPendingSaves()
                 } else {
                     self.saveSessionSnapshotAfterLoadingProcessDetectedIndexes(includeScrollback: false)
                 }
@@ -9806,7 +9819,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // A manually reopened closed-workspace snapshot is another attach
         // entrypoint; remove only Cloud VM records while preserving local tab
         // history for the next account/session.
-        ClosedItemHistoryStore.shared.removeManagedCloudVMRecords()
+        self.closedItemHistoryStore.removeManagedCloudVMRecords()
         cloudWorkspaceOperationController?.cancelAll()
         cloudTunnelAccessDidEnd()
         NotificationCenter.default.post(name: .cmuxCloudVMAccessDidEnd, object: self)
@@ -10843,7 +10856,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     ) -> UUID {
         if !ownsStandaloneProcessLifecycle {
             precondition(
-                settingsRuntime != nil && notificationStore != nil && Self.shared === self,
+                settingsRuntime != nil && notificationStore != nil
+                    && detachedClosedItemHistoryStore != nil && Self.shared === self,
                 "Detached CMux window composition must be prepared and attached by its owner"
             )
         }
@@ -10893,8 +10907,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
             if let originalWindowId = sessionWindowSnapshot.windowId,
                originalWindowId != windowId {
-                ClosedItemHistoryStore.shared.remapWorkspaceWindowIds(from: originalWindowId, to: windowId)
-                ClosedItemHistoryStore.shared.flushPendingSaves()
+                self.closedItemHistoryStore.remapWorkspaceWindowIds(from: originalWindowId, to: windowId)
+                self.closedItemHistoryStore.flushPendingSaves()
             }
             restoredSessionSnapshotHandler?(restoredPanelIdsByWorkspaceIndex, tabManager)
         }
@@ -19684,7 +19698,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard !snapshot.tabManager.workspaces.isEmpty else {
             return
         }
-        ClosedItemHistoryStore.shared.push(.window(ClosedWindowHistoryEntry(
+        self.closedItemHistoryStore.push(.window(ClosedWindowHistoryEntry(
             windowId: route.windowId,
             snapshot: snapshot,
             workspaceIds: snapshot.tabManager.workspaces.compactMap(\.workspaceId)
@@ -19725,7 +19739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return
         }
         guard !snapshot.tabManager.workspaces.isEmpty else { return }
-        ClosedItemHistoryStore.shared.push(.window(ClosedWindowHistoryEntry(
+        self.closedItemHistoryStore.push(.window(ClosedWindowHistoryEntry(
             windowId: windowId,
             snapshot: snapshot,
             workspaceIds: snapshot.tabManager.workspaces.compactMap(\.workspaceId)
