@@ -195,7 +195,7 @@ final class SessionPersistenceTests: XCTestCase {
         XCTAssertNotNil(window.contentView)
         let workspace = try XCTUnwrap(manager.selectedWorkspace)
         let terminal = try XCTUnwrap(workspace.focusedTerminalPanel)
-        workspace.updatePanelShellActivityState(terminal.id, state: .commandRunning)
+        workspace.updatePanelShellActivityState(panelId: terminal.id, state: .commandRunning)
         let controller = try XCTUnwrap(window.delegate as? MainWindowController)
 
         // Same identifier is not authority to decorate, register or close.
