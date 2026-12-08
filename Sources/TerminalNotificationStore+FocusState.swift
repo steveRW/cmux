@@ -29,14 +29,9 @@ extension TerminalNotificationStore {
         return focusState.isFocusedSurfaceArrival
     }
 
-    // Only the attached CMux application's policy settings apply in the
-    // detached window graph. Standalone keeps its existing defaults domain.
-    var notificationFocusPolicyDefaults: UserDefaults {
-        if let owner = AppDelegate.shared, !owner.ownsStandaloneProcessLifecycle {
-            return owner.sessionDefaults
-        }
-        return .standard
-    }
+    // Policy follows the store's own preferences, including while detached.
+    // Standalone keeps its original standard-defaults lookup.
+    var notificationFocusPolicyDefaults: UserDefaults { persistenceDefaults }
 
     /// A foreign host window must not suppress CMux notifications merely by
     /// having the same identifier. Explicit inputs also permit a deterministic

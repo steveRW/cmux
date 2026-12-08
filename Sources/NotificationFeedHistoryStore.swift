@@ -251,6 +251,16 @@ final class NotificationFeedHistoryStore {
         }
     }
 
+    /// Wait for the current load and queued writes, after the owner has
+    /// stopped admitting new mutations. This is a drain, not a write-success
+    /// receipt; callers must inspect the persisted snapshot to qualify it.
+    func drainPendingPersistence() async {
+        await loadingTask?.value
+        while let task = persistenceTask {
+            await task.value
+        }
+    }
+
     private func consumePendingPersistenceSnapshot() -> NotificationFeedHistorySnapshot? {
         let snapshot = pendingPersistenceSnapshot
         pendingPersistenceSnapshot = nil

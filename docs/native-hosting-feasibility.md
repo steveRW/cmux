@@ -579,3 +579,32 @@ not a fully hosted notification service: feed/tombstone persistence, shared
 notification store construction, native OS authorization/delivery, Dock badge,
 phone forwarding, sound resources and async teardown still need ownership.
 Native compilation and test execution are pending.
+
+
+## Detached qualification notification data graph
+
+At 9f84e7d2 Steve's native build-for-testing passed, including 17/17 static
+checks; no native app-host tests ran. The existing notification store now
+accepts explicit defaults and feed URL. Original shared callers resolve the
+attached detached delegate's retained store; standalone retains its original
+lazy singleton, default file and process services. Detached preparation rejects
+the standalone store and mismatched preferences identity. Dismissed UUIDs,
+feed persistence, active notifications and unread projections use the owned
+instance. A feed drain waits for pending load/write tasks after admission stops;
+its completion does not guarantee a successful disk write.
+
+This is an explicitly qualification-only composition, not production delivery.
+Within the store it refuses standalone OS authorization, scheduling, removal,
+settings prompts, Dock badge updates, sound/command feedback and mobile/event
+fan-out. The original-app test borrows the existing notification-center service
+as an inert dependency; an independent host must supply the proper service and
+route native notifications/categories/replies, sound staging and phone events
+before enabling live delivery. Other app-wide observers, mutation bus, hooks,
+cloud/sidebar services and resource dependencies still require audit. Do not
+interpret these guards as approval to ship a feature-reduced CMux module.
+
+The original-window regression now attaches a distinct notification store,
+rejects the previous standalone store, checks shared identity and the original
+store/Dock badge remain unchanged. A separate feed test restores and removes a
+real notification, checks tombstones and standalone state, drains writes and
+reloads the owned on-disk feed. These tests are authored, not run or compiled.

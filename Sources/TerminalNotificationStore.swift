@@ -49,11 +49,40 @@ final class TerminalNotificationStore: ObservableObject {
         var unreadAgentAttentionIDsByIdentity: [AgentAttentionIndexKey: [UUID]] = [:]
     }
 
-    static let shared = TerminalNotificationStore(
-        userNotificationCenter: UserNotificationCenterService(
-            center: UNUserNotificationCenter.current()
-        )
+    static var shared: TerminalNotificationStore {
+        if let owner = AppDelegate.shared, !owner.ownsStandaloneProcessLifecycle {
+            guard let store = owner.detachedNotificationStore else {
+                preconditionFailure("Detached CMux notifications must be prepared by their owner")
+            }
+            return store
+        }
+        return standaloneShared
+    }
+    private static let standaloneShared = TerminalNotificationStore(
+        userNotificationCenter: UserNotificationCenterService(center: UNUserNotificationCenter.current()),
+        persistenceDefaults: nil,
+        feedHistoryURL: NotificationFeedHistoryStore.defaultFileURL(),
+        isDetachedQualification: false
     )
+    private let ownedPersistenceDefaults: UserDefaults?
+    var persistenceDefaults: UserDefaults { ownedPersistenceDefaults ?? .standard }
+    /// Qualification only: the original data graph is usable, but unowned
+    /// process-level delivery is not. A production owner must wire those
+    /// collaborators before enabling live notification delivery.
+    let isDetachedQualification: Bool
+
+    static func makeDetachedQualification(
+        userNotificationCenter: UserNotificationCenterService,
+        defaults: UserDefaults,
+        feedHistoryURL: URL
+    ) -> TerminalNotificationStore {
+        TerminalNotificationStore(
+            userNotificationCenter: userNotificationCenter,
+            persistenceDefaults: defaults,
+            feedHistoryURL: feedHistoryURL,
+            isDetachedQualification: true
+        )
+    }
     let notificationHookCache = CmuxNotificationHookCache()
 
     static let authorizationStatusDidChangeNotification = Notification.Name("cmux.terminalNotificationAuthorizationStatusDidChange")
@@ -111,7 +140,7 @@ final class TerminalNotificationStore: ObservableObject {
     private func loadDismissedTombstonesIfNeeded() {
         guard !dismissedTombstonesLoaded else { return }
         dismissedTombstonesLoaded = true
-        let stored = UserDefaults.standard.stringArray(forKey: Self.dismissedTombstoneDefaultsKey) ?? []
+        let stored = persistenceDefaults.stringArray(forKey: Self.dismissedTombstoneDefaultsKey) ?? []
         for id in stored.compactMap({ UUID(uuidString: $0) }) where dismissedTombstoneIDs.insert(id).inserted {
             dismissedTombstoneOrder.append(id)
         }
@@ -129,7 +158,7 @@ final class TerminalNotificationStore: ObservableObject {
             }
             dismissedTombstoneOrder.removeFirst(overflow)
         }
-        UserDefaults.standard.set(
+        persistenceDefaults.set(
             dismissedTombstoneOrder.map(\.uuidString),
             forKey: Self.dismissedTombstoneDefaultsKey
         )
@@ -202,6 +231,7 @@ final class TerminalNotificationStore: ObservableObject {
     private func emitNotificationsDismissed(ids: [String]) {
         guard !ids.isEmpty else { return }
         recordDismissTombstones(ids: ids.compactMap { UUID(uuidString: $0) })
+        guard !isDetachedQualification else { return }
         let unreadCount = indexes.unreadCount
         // Live lane: nonisolated static fan-out; short-circuits when no phone is
         // subscribed.
@@ -240,6 +270,7 @@ final class TerminalNotificationStore: ObservableObject {
     /// per-call-site emits. Cheap when nothing is attached (subscriber
     /// short-circuit inside `emitEvent`).
     private func emitUnreadBadgeEventIfChanged() {
+        guard !isDetachedQualification else { return }
         let count = indexes.unreadCount
         guard count != lastEmittedPhoneBadgeCount else { return }
         lastEmittedPhoneBadgeCount = count
@@ -266,7 +297,7 @@ final class TerminalNotificationStore: ObservableObject {
         didSet {
             indexes = Self.buildIndexes(for: notifications)
             refreshUnreadPresentation()
-            if !suppressNotificationDiffPublishing { CmuxEventBus.shared.publishNotificationChanges(oldValue: oldValue, newValue: notifications) }
+            if !isDetachedQualification && !suppressNotificationDiffPublishing { CmuxEventBus.shared.publishNotificationChanges(oldValue: oldValue, newValue: notifications) }
         }
     }
     @Published private(set) var notificationMenuSnapshot = NotificationMenuSnapshotBuilder.make(notifications: [])
@@ -310,7 +341,7 @@ final class TerminalNotificationStore: ObservableObject {
     }
     @Published private(set) var authorizationState: NotificationAuthorizationState = .unknown {
         didSet {
-            guard authorizationState != oldValue else { return }
+            guard !isDetachedQualification, authorizationState != oldValue else { return }
             NotificationCenter.default.post(
                 name: Self.authorizationStatusDidChangeNotification,
                 object: nil
@@ -380,20 +411,29 @@ final class TerminalNotificationStore: ObservableObject {
     /// that was already waiting on the same surface.
     private var agentAttentionSupersessionSuppressed = Set<TabSurfaceKey>()
     private let inFlightPolicyRequests = TerminalNotificationPolicyInFlightStore()
-    private init(userNotificationCenter: UserNotificationCenterService) {
+    private init(
+        userNotificationCenter: UserNotificationCenterService,
+        persistenceDefaults: UserDefaults?,
+        feedHistoryURL: URL?,
+        isDetachedQualification: Bool
+    ) {
         self.userNotificationCenter = userNotificationCenter
+        self.ownedPersistenceDefaults = persistenceDefaults
+        self.isDetachedQualification = isDetachedQualification
         nativeNotificationDeliveryHooks = NativeNotificationDeliveryHooks(
             userNotificationCenter: userNotificationCenter
         )
         notificationFeedHistory = NotificationFeedHistoryStore(
-            fileURL: NotificationFeedHistoryStore.defaultFileURL()
+            fileURL: feedHistoryURL
         ) { revision in
+            guard !isDetachedQualification else { return }
             MobileHostService.emitEvent(
                 topic: Self.feedChangedEventTopic,
                 payload: ["revision": revision]
             )
         }
         indexes = Self.buildIndexes(for: notifications)
+        guard !isDetachedQualification else { return }
         userDefaultsObserver = NotificationCenter.default.addUserDefaultsObserver(object: nil) { [weak self] in
             Task { @MainActor [weak self] in
                 self?.refreshDockBadge()
@@ -500,6 +540,7 @@ final class TerminalNotificationStore: ObservableObject {
     ) {
         guard !identifiers.isEmpty else { return }
         cancelNotificationEffectTasks(withIdentifiers: identifiers)
+        guard !isDetachedQualification else { return }
         Task { [userNotificationCenter] in
             let deliveredResult = await userNotificationCenter.removeDeliveredNotifications(
                 withIdentifiers: identifiers
@@ -694,6 +735,7 @@ final class TerminalNotificationStore: ObservableObject {
     }
 
     func refreshAuthorizationStatus() {
+        guard !isDetachedQualification else { return }
         Task { @MainActor [weak self, userNotificationCenter] in
             let result = await userNotificationCenter.authorizationStatus()
             guard let self else { return }
@@ -719,11 +761,13 @@ final class TerminalNotificationStore: ObservableObject {
     }
 
     func requestAuthorizationFromSettings() {
+        guard !isDetachedQualification else { return }
         logAuthorization("settings request tapped state=\(authorizationState.statusLabel)")
         ensureAuthorization(origin: .settingsButton) { _, _ in }
     }
 
     func openNotificationSettings() {
+        guard !isDetachedQualification else { return }
         guard let url = Self.notificationSettingsURL(bundleIdentifier: Bundle.main.bundleIdentifier) else { return }
         logAuthorization("open settings url=\(url.absoluteString)")
         notificationSettingsURLOpener(url)
@@ -741,6 +785,7 @@ final class TerminalNotificationStore: ObservableObject {
     }
 
     func sendSettingsTestNotification() {
+        guard !isDetachedQualification else { return }
         logAuthorization("settings test tapped state=\(authorizationState.statusLabel)")
         ensureAuthorization(origin: .settingsTest) { [weak self] authorized, _ in
             guard let self, authorized else { return }
@@ -787,6 +832,7 @@ final class TerminalNotificationStore: ObservableObject {
     }
 
     func handleApplicationDidBecomeActive() {
+        guard !isDetachedQualification else { return }
         logAuthorization("app became active deferred=\(hasDeferredAuthorizationRequest)")
         if hasDeferredAuthorizationRequest {
             hasDeferredAuthorizationRequest = false
@@ -1741,7 +1787,7 @@ final class TerminalNotificationStore: ObservableObject {
             "notification.store.sideEffects workspace=\(notification.tabId.uuidString.prefix(8)) surface=\(notification.surfaceId?.uuidString.prefix(8) ?? "nil") desktop=\(effects.desktop ? 1 : 0) sound=\(effects.sound ? 1 : 0) command=\(effects.command ? 1 : 0) suppressExternal=\(shouldSuppressExternalDelivery ? 1 : 0)"
         )
 #endif
-        if effects.desktop || effects.sound || effects.command {
+        if !isDetachedQualification && (effects.desktop || effects.sound || effects.command) {
             if shouldSuppressExternalDelivery {
                 // Only the pane the user is looking at goes quiet;
                 // `suppressWhenAppFocused` withholds just the banner for
@@ -1767,7 +1813,7 @@ final class TerminalNotificationStore: ObservableObject {
         // `suppressWhenAppFocused` only withholds the desktop banner: the Mac
         // may be frontmost with nobody at it, so phone forwarding keeps the
         // exact focused-surface gate.
-        let shouldAttemptPhone = !isFocusedSurfaceArrival
+        let shouldAttemptPhone = !isDetachedQualification && !isFocusedSurfaceArrival
             && Self.shouldAttemptPhoneForward(
                 effects: effects,
                 phoneForwardingEnabled: PhonePushClient.shared
@@ -2329,7 +2375,7 @@ final class TerminalNotificationStore: ObservableObject {
         clearPanelDerivedWorkspaceUnread()
         clearWorkspaceRestoredUnread()
         focusedReadIndicatorByTabId.removeAll()
-        CmuxEventBus.shared.publishNotificationCleared(ids: ids, workspaceId: nil, surfaceId: nil)
+        if !isDetachedQualification { CmuxEventBus.shared.publishNotificationCleared(ids: ids, workspaceId: nil, surfaceId: nil) }
         removeNotificationRequestsAndReleaseSoundReferences(withIdentifiers: ids)
         emitNotificationsDismissed(ids: ids, drainedSuperseded: supersededPhoneDismissBuffer.flushAll())
     }
@@ -2391,7 +2437,7 @@ final class TerminalNotificationStore: ObservableObject {
         }
         indicatorTabIds.forEach { clearFocusedReadIndicator(forTabId: $0, surfaceId: surfaceId) }
         if !idsToClear.isEmpty {
-            CmuxEventBus.shared.publishNotificationCleared(ids: idsToClear, workspaceId: tabIds.count == 1 ? tabId : nil, surfaceId: surfaceId)
+            if !isDetachedQualification { CmuxEventBus.shared.publishNotificationCleared(ids: idsToClear, workspaceId: tabIds.count == 1 ? tabId : nil, surfaceId: surfaceId) }
             removeNotificationRequestsAndReleaseSoundReferences(withIdentifiers: idsToClear)
             emitNotificationsDismissed(ids: idsToClear, drainedSuperseded: supersededDrained)
         }
@@ -2479,7 +2525,7 @@ final class TerminalNotificationStore: ObservableObject {
         }
         clearFocusedReadIndicator(forTabId: tabId)
         if !idsToClear.isEmpty {
-            CmuxEventBus.shared.publishNotificationCleared(ids: idsToClear, workspaceId: tabId, surfaceId: nil)
+            if !isDetachedQualification { CmuxEventBus.shared.publishNotificationCleared(ids: idsToClear, workspaceId: tabId, surfaceId: nil) }
             removeNotificationRequestsAndReleaseSoundReferences(withIdentifiers: idsToClear)
             emitNotificationsDismissed(
                 ids: idsToClear,
@@ -2508,6 +2554,7 @@ final class TerminalNotificationStore: ObservableObject {
         _ notification: TerminalNotification,
         effects: TerminalNotificationPolicyEffects
     ) {
+        guard !isDetachedQualification else { return }
         guard effects.desktop else {
             playLocalNotificationFeedback(
                 title: resolvedNotificationTitle(for: notification),
@@ -2694,6 +2741,7 @@ final class TerminalNotificationStore: ObservableObject {
         soundContext: NotificationSoundOverrideContext? = nil,
         origin: TerminalNotificationOrigin = .local
     ) {
+        guard !isDetachedQualification else { return }
         let hooks = nativeNotificationDeliveryHooks
         if effects.command {
             hooks.runCommand(title: title, subtitle: subtitle, body: body, origin: origin)
@@ -2728,6 +2776,7 @@ final class TerminalNotificationStore: ObservableObject {
         playbackAdmission: NativeNotificationDeliveryHooks.PlaybackAdmission? = nil,
         origin: TerminalNotificationOrigin = .local
     ) async {
+        guard !isDetachedQualification else { return }
         let hooks = nativeNotificationDeliveryHooks
         let task = enqueueNotificationFeedback(ownerID: ownerID) {
             guard !Task.isCancelled, playbackAdmission?() ?? true else { return }
@@ -2758,6 +2807,7 @@ final class TerminalNotificationStore: ObservableObject {
             NotificationAuthorizationState
         ) -> Void
     ) {
+        guard !isDetachedQualification else { completion(false, .unknown); return }
         if origin == .notificationDelivery,
            let cachedDecision = Self.cachedDeliveryAuthorizationDecision(
                for: authorizationState,
@@ -2873,7 +2923,7 @@ final class TerminalNotificationStore: ObservableObject {
     }
 
     private func promptToEnableNotifications() {
-        guard !hasPromptedForSettings else { return }
+        guard !isDetachedQualification, !hasPromptedForSettings else { return }
         logAuthorization("prompt settings shown")
         hasPromptedForSettings = true
         presentNotificationSettingsPrompt(attempt: 0)
@@ -3068,7 +3118,8 @@ final class TerminalNotificationStore: ObservableObject {
         TerminalMutationBus.shared.discardPendingNotifications()
         recordedAgentCorrelationKeys.removeAll()
         self.notifications = notifications
-        notificationFeedHistory = NotificationFeedHistoryStore(fileURL: nil) { revision in
+        notificationFeedHistory = NotificationFeedHistoryStore(fileURL: nil) { [isDetachedQualification] revision in
+            guard !isDetachedQualification else { return }
             MobileHostService.emitEvent(
                 topic: Self.feedChangedEventTopic,
                 payload: ["revision": revision]
@@ -3089,6 +3140,7 @@ final class TerminalNotificationStore: ObservableObject {
 #endif
 
     private func refreshDockBadge() {
+        guard !isDetachedQualification else { return }
         let label = Self.dockBadgeLabel(
             unreadCount: unreadCount,
             isEnabled: NotificationBadgeSettings.isDockBadgeEnabled(),

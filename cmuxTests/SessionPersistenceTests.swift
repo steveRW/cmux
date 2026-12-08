@@ -178,9 +178,17 @@ final class SessionPersistenceTests: XCTestCase {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
         }
-        // Reuse the original notification singleton in this isolated original-app
-        // test process. A real module must provide its own fully scoped graph.
-        let notifications = TerminalNotificationStore.shared
+        // Own the original data graph, while refusing unqualified process-level
+        // delivery. The center is borrowed only in this original-app fixture;
+        // no authorization, scheduling or removal is allowed by this store.
+        let previousNotifications = TerminalNotificationStore.shared
+        let previousNotificationIDs = previousNotifications.notifications.map(\.id)
+        let previousDockBadge = NSApp.dockTile.badgeLabel
+        let notifications = TerminalNotificationStore.makeDetachedQualification(
+            userNotificationCenter: previousNotifications.userNotificationCenter,
+            defaults: defaults,
+            feedHistoryURL: root.appendingPathComponent("notification-feed.json")
+        )
         let previousHistory = ClosedItemHistoryStore.shared
         let previousHistoryRevision = previousHistory.revision
         let historyURL = root.appendingPathComponent("closed-item-history.json")
@@ -191,6 +199,10 @@ final class SessionPersistenceTests: XCTestCase {
             loadsPersistedRecordsSynchronously: true,
             persistsRecordsSynchronously: true
         )
+        XCTAssertFalse(app.prepareDetachedWindowComposition(
+            settingsRuntime: runtime, notificationStore: previousNotifications,
+            closedItemHistoryStore: ownedHistory
+        ))
         XCTAssertTrue(app.prepareDetachedWindowComposition(
             settingsRuntime: runtime, notificationStore: notifications,
             closedItemHistoryStore: ownedHistory
@@ -203,6 +215,7 @@ final class SessionPersistenceTests: XCTestCase {
         XCTAssertTrue(ClosedItemHistoryStore.shared === previousHistory)
         XCTAssertTrue(app.closedItemHistoryStore === ownedHistory)
         AppDelegate.shared = app
+        XCTAssertTrue(TerminalNotificationStore.shared === notifications)
         XCTAssertTrue(ClosedItemHistoryStore.shared === ownedHistory)
 
         // Exercise the same shared entry point used by original workspace and
@@ -299,7 +312,10 @@ final class SessionPersistenceTests: XCTestCase {
         XCTAssertTrue(UserDefaults.standard === hostDefaults)
         XCTAssertTrue(ClosedItemHistoryStore.shared === ownedHistory)
         XCTAssertEqual(previousHistory.revision, previousHistoryRevision)
+        XCTAssertEqual(previousNotifications.notifications.map(\.id), previousNotificationIDs)
+        XCTAssertEqual(NSApp.dockTile.badgeLabel, previousDockBadge)
         AppDelegate.shared = previousDelegate
+        XCTAssertTrue(TerminalNotificationStore.shared === previousNotifications)
         XCTAssertTrue(ClosedItemHistoryStore.shared === previousHistory)
     }
 #endif

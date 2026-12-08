@@ -10,6 +10,50 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct NotificationFeedHistoryTests {
+    @Test func detachedQualificationStorePersistsAndReloadsOnlyOwnedData() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-owned-notification-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let suite = "com.cmuxterm.tests.owned-notifications.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        let standalone = TerminalNotificationStore.shared
+        let key = TerminalNotificationStore.dismissedTombstoneDefaultsKey
+        let previousTombstones = UserDefaults.standard.stringArray(forKey: key)
+        let previousIDs = standalone.notifications.map(\.id)
+        let url = root.appendingPathComponent("feed.json")
+        let store = TerminalNotificationStore.makeDetachedQualification(
+            userNotificationCenter: standalone.userNotificationCenter,
+            defaults: defaults,
+            feedHistoryURL: url
+        )
+        let item = notification(
+            workspaceID: UUID(), title: "Owned notification",
+            date: Date(), isRead: false
+        )
+        store.restoreSessionNotifications([item], forTabId: item.tabId)
+        #expect(store.notifications.map(\.id) == [item.id])
+        store.remove(id: item.id)
+        #expect(store.notifications.isEmpty)
+        #expect(defaults.stringArray(forKey: key) == [item.id.uuidString])
+        store.reloadDismissedTombstonesForTesting()
+        #expect(store.reconcileHandledNotificationIDs(deliveredIDs: [item.id]) == [item.id.uuidString])
+        #expect(UserDefaults.standard.stringArray(forKey: key) == previousTombstones)
+        #expect(standalone.notifications.map(\.id) == previousIDs)
+        #expect(TerminalNotificationStore.shared === standalone)
+
+        await store.notificationFeedHistory.drainPendingPersistence()
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        let reloaded = NotificationFeedHistoryStore(fileURL: url)
+        await reloaded.loadingTask?.value
+        #expect(reloaded.notifications.map(\.id) == [item.id])
+        #expect(reloaded.notifications.first?.isRead == true)
+    }
+
     @Test func repeatedSurfaceNotificationsRemainChronologicalAndSupersededEntryBecomesRead() {
         let store = TerminalNotificationStore.shared
         store.replaceNotificationsForTesting([])

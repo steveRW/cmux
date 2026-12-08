@@ -725,6 +725,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     weak var tabManager: TabManager?
     weak var notificationStore: TerminalNotificationStore?
+    private(set) var detachedNotificationStore: TerminalNotificationStore?
     weak var sidebarState: SidebarState?
 #if DEBUG
     private(set) var pullRequestProbeService = PullRequestProbeService(debugLog: { cmuxDebugLog($0) })
@@ -2737,9 +2738,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// Provides the explicit settings/config, notification and history
     /// dependencies for the detached original window graph. Does not publish a shared delegate,
-    /// start services or claim the host's application lifecycle. The caller
-    /// retains the notification store and establishes the module-owned graph
-    /// before opening windows. Currently used for isolated qualification.
+    /// start services or claim the host's application lifecycle. Retains the
+    /// explicitly scoped qualification notification store and history. The
+    /// caller establishes the remaining module-owned graph before windows.
     @discardableResult
     func prepareDetachedWindowComposition(
         settingsRuntime: SettingsRuntime,
@@ -2749,10 +2750,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard !ownsStandaloneProcessLifecycle,
               self.settingsRuntime == nil,
               self.notificationStore == nil,
+              detachedNotificationStore == nil,
+              notificationStore.isDetachedQualification,
+              notificationStore.persistenceDefaults === sessionDefaults,
               detachedClosedItemHistoryStore == nil,
               mainWindowContexts.isEmpty else { return false }
         self.settingsRuntime = settingsRuntime
         self.notificationStore = notificationStore
+        detachedNotificationStore = notificationStore
         detachedClosedItemHistoryStore = closedItemHistoryStore
         // Standalone startup recovery and cloud welcome are not the detached
         // window graph's responsibility. Hosted recovery will be explicit.
@@ -10856,7 +10861,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     ) -> UUID {
         if !ownsStandaloneProcessLifecycle {
             precondition(
-                settingsRuntime != nil && notificationStore != nil
+                settingsRuntime != nil && detachedNotificationStore != nil
+                    && notificationStore === detachedNotificationStore
                     && detachedClosedItemHistoryStore != nil && Self.shared === self,
                 "Detached CMux window composition must be prepared and attached by its owner"
             )
