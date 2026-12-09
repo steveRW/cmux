@@ -10,6 +10,65 @@ import Testing
             .appendingPathComponent("socket-control-password")
     }
 
+    @Test func ownedPasswordStoreKeepsCredentialsAndSignalsSeparate() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-owned-password-\(UUID().uuidString)")
+        let suite = "cmux-owned-password-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let center = NotificationCenter()
+        let otherCenter = NotificationCenter()
+        let hostedChanges = Counter()
+        let otherChanges = Counter()
+        let hostedToken = center.addObserver(
+            forName: SocketControlPasswordStore.didChangeNotification, object: nil, queue: nil
+        ) { _ in hostedChanges.increment() }
+        let otherToken = otherCenter.addObserver(
+            forName: SocketControlPasswordStore.didChangeNotification, object: nil, queue: nil
+        ) { _ in otherChanges.increment() }
+        defer {
+            center.removeObserver(hostedToken)
+            otherCenter.removeObserver(otherToken)
+        }
+        let standaloneURL = root.appendingPathComponent("standalone/password")
+        let ownedURL = root.appendingPathComponent("hosted/password")
+        let standalone = SocketControlPasswordStore(
+            environment: ["CMUX_SOCKET_PASSWORD": "standalone-environment"],
+            fileURL: standaloneURL,
+            loadKeychainPassword: { "legacy-password" },
+            deleteKeychainPassword: { false }
+        )
+        let owned = SocketControlPasswordStore(ownedFileURL: ownedURL, notificationCenter: center)
+        let other = SocketControlPasswordStore(
+            ownedFileURL: root.appendingPathComponent("other/password"),
+            notificationCenter: otherCenter
+        )
+        try standalone.savePassword("standalone-file")
+        try other.savePassword("other-file")
+        #expect(otherChanges.value == 1)
+        #expect(hostedChanges.value == 0)
+        #expect(owned.passwordFileURL == ownedURL)
+        #expect(owned.configuredPassword(allowLazyKeychainFallback: true) == nil)
+        defaults.set(0, forKey: "socketControlPasswordMigrationVersion")
+        owned.migrateLegacyKeychainPasswordIfNeeded(defaults: defaults)
+        #expect(defaults.integer(forKey: "socketControlPasswordMigrationVersion") == 0)
+        try owned.savePassword("owned-file")
+        #expect(owned.verify(password: "owned-file", allowLazyKeychainFallback: true))
+        #expect(!owned.verify(password: "standalone-environment", allowLazyKeychainFallback: true))
+        #expect(hostedChanges.value == 1)
+        #expect(otherChanges.value == 1)
+        try owned.clearPassword()
+        #expect(owned.configuredPassword(allowLazyKeychainFallback: true) == nil)
+        #expect(hostedChanges.value == 2)
+        #expect(otherChanges.value == 1)
+        #expect(try standalone.loadPassword() == "standalone-file")
+        #expect(try other.loadPassword() == "other-file")
+        #expect(standalone.configuredPassword() == "standalone-environment")
+    }
+
     @Test func environmentPasswordTakesPriority() {
         let store = SocketControlPasswordStore(
             environment: ["CMUX_SOCKET_PASSWORD": "fromenv"],

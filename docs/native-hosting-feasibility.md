@@ -608,3 +608,26 @@ rejects the previous standalone store, checks shared identity and the original
 store/Dock badge remain unchanged. A separate feed test restores and removes a
 real notification, checks tombstones and standalone state, drains writes and
 reloads the owned on-disk feed. These tests are authored, not run or compiled.
+
+
+## Socket discovery and credential storage boundary
+
+At 9bf8e8bc the Mac passed 17/17 selected static checks and the signed
+original application/test build-for-testing (exit 0); no app-host tests ran.
+The existing marker store now supports one explicit owned discovery file,
+without stable/tagged/legacy or ambient tmp marker derivation. The password
+store supports an explicit owned file and private change-notification center,
+with no environment password, legacy keychain reads or migration side effects.
+Standalone construction retains the same variants, paths, credential order,
+migration and default notification center. The original TerminalController
+constructor can receive the grouped storage collaborators, uses their initial
+socket path and private authorization signal center, and skips ambient reload
+CLI pointer cleanup for owned storage. This is a storage composition seam only;
+no second controller or listener is constructed or started. Controller capability
+identity, client discovery/environment, other global controller collaborators,
+file-watcher/secret-store convergence, authentication and listener lifecycle
+require further independent host qualification before enabling the socket.
+
+Added package regressions for exact marker publication/cleanup and preservation
+of standalone fixtures, explicit credential round trip and change signals,
+and absence of legacy migration. These tests and native compilation are pending.

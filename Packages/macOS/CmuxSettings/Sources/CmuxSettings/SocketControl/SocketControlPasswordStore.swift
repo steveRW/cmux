@@ -29,6 +29,8 @@ public struct SocketControlPasswordStore: Sendable {
     private let fileURLOverride: URL?
     private let loadKeychainPassword: @Sendable () -> String?
     private let deleteKeychainPassword: @Sendable () -> Bool
+    private let allowsLegacyKeychainMigration: Bool
+    private let notificationCenter: NotificationCenter
     // FileManager is Apple-documented thread-safe for the file operations used here
     // (existence checks, directory creation, attribute writes, removal), so it is safe
     // to read from the synchronous, `nonisolated` socket-auth path without isolation.
@@ -69,11 +71,45 @@ public struct SocketControlPasswordStore: Sendable {
         loadKeychainPassword: @escaping @Sendable () -> String?,
         deleteKeychainPassword: @escaping @Sendable () -> Bool
     ) {
+        self.init(
+            environment: environment, fileURL: fileURL, fileManager: fileManager,
+            loadKeychainPassword: loadKeychainPassword,
+            deleteKeychainPassword: deleteKeychainPassword,
+            allowsLegacyKeychainMigration: true, notificationCenter: .default
+        )
+    }
+
+    /// A hosted owner must neither inherit an ambient environment password
+    /// nor access/migrate/delete the standalone keychain credential. Its
+    /// change signals remain on the owner's explicit notification center.
+    public init(
+        ownedFileURL: URL,
+        notificationCenter: NotificationCenter,
+        fileManager: FileManager = .default
+    ) {
+        self.init(
+            environment: [:], fileURL: ownedFileURL, fileManager: fileManager,
+            loadKeychainPassword: { nil }, deleteKeychainPassword: { false },
+            allowsLegacyKeychainMigration: false, notificationCenter: notificationCenter
+        )
+    }
+
+    private init(
+        environment: [String: String],
+        fileURL: URL?,
+        fileManager: FileManager,
+        loadKeychainPassword: @escaping @Sendable () -> String?,
+        deleteKeychainPassword: @escaping @Sendable () -> Bool,
+        allowsLegacyKeychainMigration: Bool,
+        notificationCenter: NotificationCenter
+    ) {
         self.environment = environment
         self.fileURLOverride = fileURL
         self.fileManager = fileManager
         self.loadKeychainPassword = loadKeychainPassword
         self.deleteKeychainPassword = deleteKeychainPassword
+        self.allowsLegacyKeychainMigration = allowsLegacyKeychainMigration
+        self.notificationCenter = notificationCenter
     }
 
     /// The configured password from the highest-priority available source, if any.
@@ -140,7 +176,8 @@ public struct SocketControlPasswordStore: Sendable {
     /// Migrates a legacy keychain password into the password file once, then deletes the keychain entry.
     /// - Parameter defaults: The defaults used to record that migration has run.
     public func migrateLegacyKeychainPasswordIfNeeded(defaults: UserDefaults = .standard) {
-        guard defaults.integer(forKey: Self.keychainMigrationDefaultsKey) < Self.keychainMigrationVersion else {
+        guard allowsLegacyKeychainMigration,
+              defaults.integer(forKey: Self.keychainMigrationDefaultsKey) < Self.keychainMigrationVersion else {
             return
         }
 
@@ -206,7 +243,7 @@ public struct SocketControlPasswordStore: Sendable {
         let data = Data(normalized.utf8)
         try data.write(to: fileURL, options: .atomic)
         try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+        notificationCenter.post(name: Self.didChangeNotification, object: nil)
     }
 
     /// Deletes the password file (if present), then posts ``didChangeNotification``.
@@ -219,7 +256,7 @@ public struct SocketControlPasswordStore: Sendable {
             return
         }
         try fileManager.removeItem(at: fileURL)
-        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+        notificationCenter.post(name: Self.didChangeNotification, object: nil)
     }
 
     /// The default password file URL within the cmux state directory.

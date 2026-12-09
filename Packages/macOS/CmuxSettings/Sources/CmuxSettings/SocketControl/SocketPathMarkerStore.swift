@@ -12,12 +12,8 @@ public final class SocketPathMarkerStore: @unchecked Sendable {
     /// Maximum marker payload accepted from disk.
     public static let maximumMarkerBytes = 4_096
 
-    private let bundleIdentifier: String?
-    private let environment: [String: String]
+    private let paths: [String]
     private let fileManager: FileManager
-    private let stateDirectory: URL
-    private let legacyDirectory: URL?
-    private let tmpMarkerPath: String
 
     /// Creates a marker store for one process identity.
     ///
@@ -36,11 +32,30 @@ public final class SocketPathMarkerStore: @unchecked Sendable {
         tmpMarkerPath: String,
         fileManager: FileManager = .default
     ) {
-        self.bundleIdentifier = bundleIdentifier
-        self.environment = environment
-        self.stateDirectory = stateDirectory
-        self.legacyDirectory = legacyDirectory
-        self.tmpMarkerPath = tmpMarkerPath
+        self.fileManager = fileManager
+        let variant = SocketPathMarkerFiles.variant(
+            bundleIdentifier: bundleIdentifier,
+            environment: environment,
+            baseDebugBundleIdentifier: SocketControlSettings.baseDebugBundleIdentifier
+        )
+        let candidates = [
+            SocketPathMarkerFiles.markerFileURL(
+                fileName: variant.markerFileName, directory: stateDirectory
+            )?.path,
+            SocketPathMarkerFiles.markerFileURL(
+                fileName: variant.markerFileName, directory: legacyDirectory
+            )?.path,
+            tmpMarkerPath,
+        ].compactMap(\.self)
+        var seen = Set<String>()
+        self.paths = candidates.filter { seen.insert($0).inserted }
+    }
+
+    /// A hosted owner supplies its exact discovery file. Never derive a
+    /// legacy, stable or temporary-directory marker from the host bundle.
+    /// The caller must own this directory and use a distinct socket path.
+    public init(ownedMarkerURL: URL, fileManager: FileManager = .default) {
+        self.paths = [ownedMarkerURL.path]
         self.fileManager = fileManager
     }
 
@@ -83,26 +98,7 @@ public final class SocketPathMarkerStore: @unchecked Sendable {
     }
 
     /// Returns the current and legacy marker paths in deterministic order.
-    public func markerPaths() -> [String] {
-        let variant = SocketPathMarkerFiles.variant(
-            bundleIdentifier: bundleIdentifier,
-            environment: environment,
-            baseDebugBundleIdentifier: SocketControlSettings.baseDebugBundleIdentifier
-        )
-        let paths = [
-            SocketPathMarkerFiles.markerFileURL(
-                fileName: variant.markerFileName,
-                directory: stateDirectory
-            )?.path,
-            SocketPathMarkerFiles.markerFileURL(
-                fileName: variant.markerFileName,
-                directory: legacyDirectory
-            )?.path,
-            tmpMarkerPath,
-        ].compactMap(\.self)
-        var seen = Set<String>()
-        return paths.filter { seen.insert($0).inserted }
-    }
+    public func markerPaths() -> [String] { paths }
 
     private struct MarkerIdentity {
         let device: UInt64

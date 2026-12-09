@@ -211,6 +211,7 @@ class TerminalController {
     nonisolated let socketServer: SocketControlServer
     /// App-owned discovery marker store injected into the listener event seam.
     nonisolated let socketPathMarkerStore: SocketPathMarkerStore
+    let usesStandaloneSocketDiscovery: Bool
     // Accepted-connection consumer; runs until process exit (singleton).
     private nonisolated let socketConnectionsTask: Task<Void, Never>
     /// Bounded async connection admission. The pool owns task lifetimes; an
@@ -560,6 +561,7 @@ class TerminalController {
 
     private init(
         passwordStore: SocketControlPasswordStore = SocketControlPasswordStore(),
+        ownedSocketStorage: OwnedSocketStorage? = nil,
         transport: SocketTransport = SocketTransport(),
         listenerPolicy: SocketListenerPolicy = SocketListenerPolicy(),
         socketClientPreauthorizationLimiter: SocketClientPreauthorizationLimiter = .init(
@@ -581,7 +583,9 @@ class TerminalController {
         ),
         nativeSSHConnectionBroker: NativeSSHConnectionBroker = NativeSSHConnectionBroker()
     ) {
+        let passwordStore = ownedSocketStorage?.passwordStore ?? passwordStore
         self.passwordStore = passwordStore
+        self.usesStandaloneSocketDiscovery = ownedSocketStorage == nil
         let socketPasswordFileWatcher = passwordStore.passwordFileURL.map {
             FileWatcher(path: $0.path)
         }
@@ -610,7 +614,7 @@ class TerminalController {
             environment: socketMarkerEnvironment,
             baseDebugBundleIdentifier: SocketControlSettings.baseDebugBundleIdentifier
         )
-        let socketPathMarkerStore = SocketPathMarkerStore(
+        let socketPathMarkerStore = ownedSocketStorage?.markerStore ?? SocketPathMarkerStore(
             bundleIdentifier: socketMarkerBundleIdentifier,
             environment: socketMarkerEnvironment,
             stateDirectory: CmuxStateDirectory.url(
@@ -669,8 +673,10 @@ class TerminalController {
         self.nativeSSHConnectionBroker = nativeSSHConnectionBroker
         let serverEventTarget = ServerEventTarget()
         let socketServer = SocketControlServer(
+            initialSocketPath: ownedSocketStorage?.initialSocketPath ?? SocketControlSettings.stableDefaultSocketPath,
             transport: transport,
-            listenerPolicy: listenerPolicy, notificationCenter: .default,
+            listenerPolicy: listenerPolicy,
+            notificationCenter: ownedSocketStorage?.notificationCenter ?? .default,
             effectivePasswordProvider: {
                 passwordStore.configuredPassword(allowLazyKeychainFallback: true)
             },

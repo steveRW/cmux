@@ -2,6 +2,30 @@ import CmuxControlSocket
 import CmuxSettings
 import Foundation
 
+/// Storage collaborators for a future independently owned controller.
+/// Creating this value does not bind a socket, read credentials, write
+/// markers or register the process singleton. The owner supplies the
+/// private state directory and a distinct Unix socket path.
+struct OwnedSocketStorage {
+    let markerStore: SocketPathMarkerStore
+    let passwordStore: SocketControlPasswordStore
+    let notificationCenter: NotificationCenter
+    let initialSocketPath: String
+
+    init(stateDirectory: URL, initialSocketPath: String) {
+        let center = NotificationCenter()
+        notificationCenter = center
+        markerStore = SocketPathMarkerStore(
+            ownedMarkerURL: stateDirectory.appendingPathComponent("last-socket-path")
+        )
+        passwordStore = SocketControlPasswordStore(
+            ownedFileURL: stateDirectory.appendingPathComponent(SocketControlPasswordStore.fileName),
+            notificationCenter: center
+        )
+        self.initialSocketPath = initialSocketPath
+    }
+}
+
 extension TerminalController {
     nonisolated func currentSocketPathForRemoteRestore() -> String? {
         socketServer.currentSocketPathForRemoteRestore()

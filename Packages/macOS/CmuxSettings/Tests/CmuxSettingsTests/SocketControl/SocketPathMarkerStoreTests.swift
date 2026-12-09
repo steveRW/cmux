@@ -28,6 +28,34 @@ import Testing
         #expect(store.markerPaths().allSatisfy { !FileManager.default.fileExists(atPath: $0) })
     }
 
+    @Test func ownedMarkerDoesNotPublishOrCleanStandaloneDiscovery() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-owned-marker-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let standalone = SocketPathMarkerStore(
+            bundleIdentifier: SocketPathMarkerFiles.stableBundleIdentifier,
+            environment: [:],
+            stateDirectory: root.appendingPathComponent("standalone"),
+            legacyDirectory: root.appendingPathComponent("legacy"),
+            tmpMarkerPath: root.appendingPathComponent("tmp-marker").path
+        )
+        let marker = root.appendingPathComponent("hosted/last-socket-path")
+        let owned = SocketPathMarkerStore(ownedMarkerURL: marker)
+        let first = "/tmp/standalone-fixture.sock"
+        let second = "/tmp/owned-fixture.sock"
+        standalone.record(first)
+        owned.record(second)
+        #expect(owned.markerPaths() == [marker.path])
+        #expect(try String(contentsOf: marker, encoding: .utf8) == second + "\n")
+        owned.clearIfMatching(first)
+        #expect(FileManager.default.fileExists(atPath: marker.path))
+        owned.clearIfMatching(second)
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        for path in standalone.markerPaths() {
+            #expect(try String(contentsOfFile: path, encoding: .utf8) == first + "\n")
+        }
+    }
+
     @Test func oversizedMarkerIsNeverLoadedOrRemoved() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("cmux-marker-oversized-\(UUID().uuidString)", isDirectory: true)

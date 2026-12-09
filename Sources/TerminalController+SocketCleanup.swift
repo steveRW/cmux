@@ -14,7 +14,9 @@ extension TerminalController {
             return
         }
         socketPathMarkerStore.clearIfMatching(socketPath)
-        clearReloadCLIPathIfMatching(environment: ProcessInfo.processInfo.environment)
+        if usesStandaloneSocketDiscovery {
+            clearReloadCLIPathIfMatching(environment: ProcessInfo.processInfo.environment)
+        }
     }
 
     /// Clears the ambient reload pointer only when it still names this app's CLI.
