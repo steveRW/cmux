@@ -34,12 +34,25 @@ public actor SecretFileStore {
 
     /// The directory secret files are resolved under.
     public nonisolated let baseDirectory: URL
+    private nonisolated let notificationCenter: NotificationCenter
+    private nonisolated let observesOwnedSocketPasswordChanges: Bool
 
     /// Creates a store rooted at `baseDirectory`.
     /// - Parameter baseDirectory: The directory holding the secret files
     ///   (created on first write if absent). The app uses `~/.config/cmux`.
     public init(baseDirectory: URL) {
         self.baseDirectory = baseDirectory
+        self.notificationCenter = .default
+        self.observesOwnedSocketPasswordChanges = false
+    }
+
+    /// Creates an independently owned settings secret store.
+    /// The owner supplies the same private directory and notification center
+    /// as its socket password store. No process-wide notifications are used.
+    public init(ownedBaseDirectory: URL, notificationCenter: NotificationCenter) {
+        self.baseDirectory = ownedBaseDirectory
+        self.notificationCenter = notificationCenter
+        self.observesOwnedSocketPasswordChanges = true
     }
 
     /// The current secret for `key`, or its ``SecretFileKey/defaultValue`` when absent/empty.
@@ -106,17 +119,21 @@ public actor SecretFileStore {
     /// An `AsyncStream` yielding the current secret and every later change.
     ///
     /// The first element is the current value; subsequent elements arrive when
-    /// ``didChangeNotification`` fires for this key. Buffering is
+    /// ``didChangeNotification`` fires for this key (or an owned socket password
+    /// changes through the listener's store). Buffering is
     /// `.bufferingNewest(1)`. Cancelling the consuming `Task` removes the
     /// observer token, cancels the bounded drain task, and ends the stream.
     public nonisolated func values(for key: SecretFileKey) -> AsyncStream<String> {
-        AsyncStream<String>(bufferingPolicy: .bufferingNewest(1)) { continuation in
+        let center = notificationCenter
+        let observesPassword = observesOwnedSocketPasswordChanges
+            && key.fileName == SocketControlPasswordStore.fileName
+        return AsyncStream<String>(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let (signals, signalContinuation) = AsyncStream<Void>.makeStream(
                 bufferingPolicy: .bufferingNewest(1)
             )
 
             let observer = NotificationObserverToken(
-                NotificationCenter.default.addObserver(
+                center.addObserver(
                     forName: SecretFileStore.didChangeNotification,
                     object: nil,
                     queue: nil
@@ -127,8 +144,20 @@ public actor SecretFileStore {
                     }
                     guard self != nil else { return }
                     signalContinuation.yield(())
-                }
+                },
+                notificationCenter: center
             )
+            // The listener already observes both notification names. The owned
+            // Settings stream must also see writes through the password store.
+            let passwordObserver: NotificationObserverToken? = observesPassword
+                ? NotificationObserverToken(center.addObserver(
+                    forName: SocketControlPasswordStore.didChangeNotification,
+                    object: nil,
+                    queue: nil
+                ) { _ in
+                    signalContinuation.yield(())
+                }, notificationCenter: center)
+                : nil
 
             let drainTask = Task { [weak self] in
                 guard let self else {
@@ -153,6 +182,7 @@ public actor SecretFileStore {
                 drainTask.cancel()
                 signalContinuation.finish()
                 observer.remove()
+                passwordObserver?.remove()
             }
         }
     }
@@ -163,7 +193,7 @@ public actor SecretFileStore {
     }
 
     private func postChange(for key: SecretFileKey) {
-        NotificationCenter.default.post(
+        notificationCenter.post(
             name: Self.didChangeNotification,
             object: nil,
             userInfo: [Self.changedKeyIDKey: key.id]

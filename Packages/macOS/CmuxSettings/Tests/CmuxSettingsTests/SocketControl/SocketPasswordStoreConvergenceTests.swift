@@ -84,6 +84,64 @@ import Testing
         #expect(passwordURL.standardizedFileURL == secretURL.standardizedFileURL)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func ownedStoresConvergeAndObserveBothWritePaths() async throws {
+        let base = tempBaseDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let center = NotificationCenter()
+        let otherCenter = NotificationCenter()
+        let ownedDirectory = base.appendingPathComponent("owned")
+        let otherDirectory = base.appendingPathComponent("other")
+        let settings = SecretFileStore(ownedBaseDirectory: ownedDirectory, notificationCenter: center)
+        let password = SocketControlPasswordStore(
+            ownedFileURL: ownedDirectory.appendingPathComponent(SocketControlPasswordStore.fileName),
+            notificationCenter: center
+        )
+        let otherSettings = SecretFileStore(ownedBaseDirectory: otherDirectory, notificationCenter: otherCenter)
+        let otherPassword = SocketControlPasswordStore(
+            ownedFileURL: otherDirectory.appendingPathComponent(SocketControlPasswordStore.fileName),
+            notificationCenter: otherCenter
+        )
+        #expect(settings.fileURL(for: secretKey) == password.passwordFileURL)
+        try await otherSettings.set("other-fixture", for: secretKey)
+        var iterator = settings.values(for: secretKey).makeAsyncIterator()
+        #expect(await iterator.next() == "")
+        let keyID = secretKey.id
+        await confirmation("Settings posts only to its owner's center") { ownerChanged in
+            await confirmation("No signal on another owner's center", expectedCount: 0) { foreignChanged in
+                let ownerToken = center.addObserver(
+                    forName: SecretFileStore.didChangeNotification, object: nil, queue: nil
+                ) { note in
+                    if note.userInfo?[SecretFileStore.changedKeyIDKey] as? String == keyID {
+                        ownerChanged()
+                    }
+                }
+                let foreignToken = otherCenter.addObserver(
+                    forName: SecretFileStore.didChangeNotification, object: nil, queue: nil
+                ) { _ in foreignChanged() }
+                defer {
+                    center.removeObserver(ownerToken)
+                    otherCenter.removeObserver(foreignToken)
+                }
+                do {
+                    try await settings.set("owned-settings", for: secretKey)
+                } catch {
+                    Issue.record("Could not write owned fixture: \(error)")
+                }
+            }
+        }
+        #expect(await iterator.next() == "owned-settings")
+        #expect(password.verify(password: "owned-settings"))
+        try password.savePassword("owned-listener")
+        #expect(await iterator.next() == "owned-listener")
+        #expect(try await settings.value(for: secretKey) == "owned-listener")
+        try password.clearPassword()
+        #expect(await iterator.next() == "")
+        #expect(!password.hasConfiguredPassword(allowLazyKeychainFallback: true))
+        #expect(try await otherSettings.value(for: secretKey) == "other-fixture")
+        #expect(otherPassword.verify(password: "other-fixture"))
+    }
+
     /// Clearing via Settings clears what the listener sees, with no stale file.
     @Test func settingsResetClearsListenerValue() async throws {
         let base = tempBaseDirectory()

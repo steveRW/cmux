@@ -631,3 +631,22 @@ require further independent host qualification before enabling the socket.
 Added package regressions for exact marker publication/cleanup and preservation
 of standalone fixtures, explicit credential round trip and change signals,
 and absence of legacy migration. These tests and native compilation are pending.
+
+
+## Owned socket settings and capability composition
+
+Mac qualification at caf80085: 17/17 static checks, 12/12 targeted
+CmuxSettings Swift Testing tests, native app and test build-for-testing
+passed. The existing Settings secret store now has an explicit owned
+initializer using the same directory and private notification center as the
+owned password store. Settings writes signal the existing server observer;
+listener writes and clears update the owned Settings value stream. Standalone
+initialization and its notification behavior remain unchanged. OwnedSocketStorage
+retains that settings secret store and requires an already provisioned capability
+authority; the TerminalController constructor uses it without deriving the
+host bundle's Keychain service or audience. No signing algorithm, access mode,
+relay authorization or standalone secret policy changes. The final owner still
+must provision an independent secret and audience, pass its settings store
+into SettingsRuntime, and qualify actual listener authorization and teardown.
+No independent controller or listener is started. Added focused package
+convergence and app composition tests; native compilation and execution pending.

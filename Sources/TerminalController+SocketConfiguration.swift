@@ -4,15 +4,22 @@ import Foundation
 
 /// Storage collaborators for a future independently owned controller.
 /// Creating this value does not bind a socket, read credentials, write
-/// markers or register the process singleton. The owner supplies the
-/// private state directory and a distinct Unix socket path.
+/// markers or register the process singleton. The owner supplies its private
+/// state directory, distinct Unix socket path, and already provisioned
+/// capability authority; no host-bundle identity or keychain fallback.
 struct OwnedSocketStorage {
     let markerStore: SocketPathMarkerStore
     let passwordStore: SocketControlPasswordStore
+    let settingsSecretStore: SecretFileStore
+    let capabilityAuthority: SocketClientCapabilityAuthority
     let notificationCenter: NotificationCenter
     let initialSocketPath: String
 
-    init(stateDirectory: URL, initialSocketPath: String) {
+    init(
+        stateDirectory: URL,
+        initialSocketPath: String,
+        capabilityAuthority: SocketClientCapabilityAuthority
+    ) {
         let center = NotificationCenter()
         notificationCenter = center
         markerStore = SocketPathMarkerStore(
@@ -22,6 +29,8 @@ struct OwnedSocketStorage {
             ownedFileURL: stateDirectory.appendingPathComponent(SocketControlPasswordStore.fileName),
             notificationCenter: center
         )
+        settingsSecretStore = SecretFileStore(ownedBaseDirectory: stateDirectory, notificationCenter: center)
+        self.capabilityAuthority = capabilityAuthority
         self.initialSocketPath = initialSocketPath
     }
 }

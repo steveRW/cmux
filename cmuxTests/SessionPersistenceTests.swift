@@ -48,6 +48,31 @@ final class SessionPersistenceTests: XCTestCase {
     }
 
     @MainActor
+    func testOwnedSocketCompositionSharesSecretStoreAndExplicitCapabilityAuthority() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-owned-socket-composition-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let secret = Data(repeating: 0x53, count: SocketClientCapabilityAuthority.secureByteCount)
+        let authority = SocketClientCapabilityAuthority(secret: secret, audience: "cmux.owned.fixture")
+        let unrelated = SocketClientCapabilityAuthority(secret: secret, audience: "cmux.other.fixture")
+        let owned = OwnedSocketStorage(
+            stateDirectory: root, initialSocketPath: root.appendingPathComponent("owned.sock").path,
+            capabilityAuthority: authority
+        )
+        let key = SettingCatalog().automation.socketPassword
+        XCTAssertEqual(owned.settingsSecretStore.fileURL(for: key), owned.passwordStore.passwordFileURL)
+        try await owned.settingsSecretStore.set("fixture-password", for: key)
+        XCTAssertTrue(owned.passwordStore.verify(password: "fixture-password"))
+        let token = owned.capabilityAuthority.issueCapability()
+        XCTAssertTrue(authority.verifies(token))
+        XCTAssertFalse(unrelated.verifies(token))
+        XCTAssertTrue(owned.capabilityAuthority.verifies(authority.issueDeliveryCapability()))
+        XCTAssertFalse(owned.capabilityAuthority.verifies(unrelated.issueCapability()))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: owned.initialSocketPath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: owned.markerStore.markerPaths()[0]))
+    }
+
+    @MainActor
     func testDelegateSessionAndSocketDependenciesAreOwnerScoped() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("cmux-delegate-owner-\(UUID().uuidString)", isDirectory: true)

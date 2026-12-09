@@ -590,7 +590,8 @@ class TerminalController {
             FileWatcher(path: $0.path)
         }
         self.socketPasswordFileWatcher = socketPasswordFileWatcher
-        let socketCapabilityAuthority = Self.makeSocketClientCapabilityAuthority()
+        let socketCapabilityAuthority = ownedSocketStorage?.capabilityAuthority
+            ?? Self.makeSocketClientCapabilityAuthority()
         self.socketClientCapabilityAuthority = socketCapabilityAuthority
         self.socketClientPreauthorizationLimiter = socketClientPreauthorizationLimiter
         self.agentHookDeliveryQueue = agentHookDeliveryQueue ?? AgentHookDeliveryQueue(
