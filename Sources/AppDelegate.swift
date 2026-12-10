@@ -4416,7 +4416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         isApplyingSessionRestore = false
         if wasApplyingSessionRestore {
             SurfaceResumeRunPromptBatch.shared.endRestorePass()
-            NotificationCenter.default.post(name: .mainWindowContextsDidChange, object: self)
+            notifyMainWindowContextsDidChange()
         }
         if isScreenChangeCaptureSuppressed {
             // A display change arrived mid-restore and its reconcile pass was
@@ -5653,6 +5653,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     // (cmuxTests/AppDelegateMainWindowTestingSupport.swift, via @testable
     // import) drive the same registration paths.
     func notifyMainWindowContextsDidChange() {
+        // Invalidate the owned control-plane mirror before legacy UI delivery.
+        // Standalone keeps its original single default-center publication.
+        if !ownsStandaloneProcessLifecycle {
+            ownerNotificationCenter.post(name: .mainWindowContextsDidChange, object: self)
+        }
         NotificationCenter.default.post(name: .mainWindowContextsDidChange, object: self)
     }
 

@@ -175,6 +175,7 @@ class TerminalController {
     static func installDetachedRouting(owner: AppDelegate, controller: TerminalController) -> Bool {
         guard !owner.ownsStandaloneProcessLifecycle,
               owner.mainWindowContexts.isEmpty,
+              owner.ownerNotificationCenter === controller.eventNotificationCenter,
               !controller.usesStandaloneSocketDiscovery,
               controller.ownedConstructionState == .available,
               controller.tabManager == nil,
