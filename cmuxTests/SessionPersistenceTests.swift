@@ -98,6 +98,7 @@ final class SessionPersistenceTests: XCTestCase {
         let repository = sessionStore(bundleIdentifier: suite, appSupportDirectory: root)
         let socketPath = root.appendingPathComponent("owned.sock").path
         var mode: SocketControlMode = .cmuxOnly
+        let ownerCenter = NotificationCenter()
         let app = AppDelegate(
             sessionSnapshotStore: repository,
             sessionDefaults: defaults,
@@ -105,9 +106,13 @@ final class SessionPersistenceTests: XCTestCase {
                 SocketControlServerConfiguration(accessMode: mode, preferredSocketPath: socketPath)
             },
             lifecycleOwnership: .detachedModule,
-            diagnosticLogDirectory: root.appendingPathComponent("diagnostics", isDirectory: true)
+            diagnosticLogDirectory: root.appendingPathComponent("diagnostics", isDirectory: true),
+            detachedNotificationCenter: ownerCenter
         )
         XCTAssertFalse(app.ownsStandaloneProcessLifecycle)
+        XCTAssertTrue(app.ownerNotificationCenter === ownerCenter)
+        XCTAssertFalse(app.ownerNotificationCenter === NotificationCenter.default)
+        XCTAssertTrue(app.windowComponentsAreDeferred)
         XCTAssertNil(app.agentChatTranscriptService)
         XCTAssertEqual(app.accentColor, CmuxAccentColor(mode: .custom, customHex: ownerHex))
         XCTAssertNotEqual(app.accentColor, processAccent)
@@ -141,6 +146,7 @@ final class SessionPersistenceTests: XCTestCase {
         XCTAssertFalse(app.applicationShouldHandleReopen(NSApp, hasVisibleWindows: true))
         XCTAssertNil(app.applicationDockMenu(NSApp))
         app.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification, object: NSApp))
+        XCTAssertTrue(app.windowComponentsAreDeferred)
         XCTAssertTrue(NSApp.delegate === processDelegate)
         XCTAssertTrue(NSApp.mainMenu === processMenu)
         XCTAssertEqual(NSApp.activationPolicy(), processActivationPolicy)
@@ -216,8 +222,10 @@ final class SessionPersistenceTests: XCTestCase {
                 )
             },
             lifecycleOwnership: .detachedModule,
-            diagnosticLogDirectory: root.appendingPathComponent("diagnostics", isDirectory: true)
+            diagnosticLogDirectory: root.appendingPathComponent("diagnostics", isDirectory: true),
+            detachedNotificationCenter: NotificationCenter()
         )
+        XCTAssertTrue(app.windowComponentsAreDeferred)
         var ownedWindowId: UUID?
         defer {
             if let id = ownedWindowId {

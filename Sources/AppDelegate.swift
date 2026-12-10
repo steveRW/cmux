@@ -1010,13 +1010,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // are suppressed while forced; `managedAutoUpdateAllowsCheck()` explains.
         isDisabledByPolicy: { ManagedDevicePolicy().isEnforced(.disableAutoUpdate) }
     )
-    private let titlebarControlsLayoutModel = TitlebarControlsLayoutModel()
+    private var titlebarControlsLayoutModelStorage: TitlebarControlsLayoutModel?
+    private var titlebarControlsLayoutModel: TitlebarControlsLayoutModel {
+        if let titlebarControlsLayoutModelStorage {
+            return titlebarControlsLayoutModelStorage
+        }
+        let model = TitlebarControlsLayoutModel(
+            defaults: ownsStandaloneProcessLifecycle ? .standard : sessionDefaults,
+            notificationCenter: ownerNotificationCenter
+        )
+        titlebarControlsLayoutModelStorage = model
+        return model
+    }
     private(set) lazy var titlebarAccessoryController = UpdateTitlebarAccessoryController(
         updateLog: updateLog,
         settingsRuntime: settingsRuntime,
         layoutModel: titlebarControlsLayoutModel
     )
-    private let windowDecorationsController = WindowDecorationsController()
+    private var windowDecorationsControllerStorage: WindowDecorationsController?
+    private var windowDecorationsController: WindowDecorationsController {
+        if let windowDecorationsControllerStorage {
+            return windowDecorationsControllerStorage
+        }
+        let controller = WindowDecorationsController()
+        windowDecorationsControllerStorage = controller
+        return controller
+    }
+    /// Read-only construction state; inspecting it never initializes either window component.
+    var windowComponentsAreDeferred: Bool {
+        titlebarControlsLayoutModelStorage == nil && windowDecorationsControllerStorage == nil
+    }
     /// Internal so app-host tests can substitute a controller whose Global
     /// Search callback records the request.
     var menuBarExtraController: MenuBarExtraController?
@@ -1343,6 +1366,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// The session geometry, recovery markers and repository must all belong
     /// to the same application owner, not implicitly to the process bundle.
     let sessionDefaults: UserDefaults
+    /// Detached owners must not subscribe to the host's default notification center.
+    let ownerNotificationCenter: NotificationCenter
     private var detachedClosedItemHistoryStore: ClosedItemHistoryStore?
     var closedItemHistoryStore: ClosedItemHistoryStore {
         if ownsStandaloneProcessLifecycle {
@@ -1398,7 +1423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// `nonisolated(unsafe)`: the existential is non-Sendable, but it is only
     /// touched from the main-actor AX swizzle path (callers hold it on main),
     /// matching the other non-Sendable composition-root members (`shared`).
-    nonisolated(unsafe) let accessibilityWindowCache: any AccessibilityWindowCaching = AccessibilityWindowCache()
+    nonisolated(unsafe) let accessibilityWindowCache: any AccessibilityWindowCaching
     /// First-responder bypass guard (CmuxBrowserPanel); composition-root owned.
     /// The `NSWindow.makeFirstResponder` swizzle reads `isActive` and
     /// `BrowserPanel` wraps responder-churning devtools work in `withBypass(_:)`.
@@ -1552,7 +1577,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         socketConfigurationProvider: @escaping () -> SocketControlServerConfiguration,
         lifecycleOwnership: LifecycleOwnership = .standalone,
         diagnosticLogDirectory: URL? = nil,
-        detachedAgentChatTranscriptService: AgentChatTranscriptService? = nil
+        detachedAgentChatTranscriptService: AgentChatTranscriptService? = nil,
+        detachedNotificationCenter: NotificationCenter? = nil
     ) {
         precondition(lifecycleOwnership == .standalone || diagnosticLogDirectory?.isFileURL == true,
                      "Detached CMux requires an explicit diagnostic log directory")
@@ -1560,6 +1586,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         self.sessionDefaults = sessionDefaults
         self.socketConfigurationProvider = socketConfigurationProvider
         self.lifecycleOwnership = lifecycleOwnership
+        let center = lifecycleOwnership == .standalone
+            ? NotificationCenter.default : (detachedNotificationCenter ?? .default)
+        precondition(lifecycleOwnership == .standalone || center !== NotificationCenter.default,
+                     "Detached CMux requires an explicit, non-default notification center")
+        ownerNotificationCenter = center
+        accessibilityWindowCache = AccessibilityWindowCache(notificationCenter: center)
+        // Standalone preserves eager window component construction. A detached
+        // owner must not read ambient window settings or install titlebar
+        // observers until the window composition actually needs those components.
+        if lifecycleOwnership == .standalone {
+            titlebarControlsLayoutModelStorage = TitlebarControlsLayoutModel()
+            windowDecorationsControllerStorage = WindowDecorationsController()
+        }
         accentColorObserver = CmuxAccentColorObserver(defaults: sessionDefaults)
         updateLog = UpdateLogStore(directory: diagnosticLogDirectory)
         focusLog = FocusLogStore(directory: diagnosticLogDirectory)
