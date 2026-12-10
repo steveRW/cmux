@@ -1200,8 +1200,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 return false
             } ?? false
         },
-        pushClient: FeedSidebarUITestPushClient(handleSocketLine: { [controller = TerminalController.shared] in
-            controller.handleSocketLine($0)
+        pushClient: FeedSidebarUITestPushClient(handleSocketLine: {
+            TerminalController.shared.handleSocketLine($0)
         }),
         recordDiagnostics: { [weak self] stage in
             self?.uiTestDiagnosticsWriter.write(stage: stage)

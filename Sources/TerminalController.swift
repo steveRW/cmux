@@ -130,20 +130,37 @@ nonisolated private func v2RemotePTYUserFacingErrorMessage(_ message: String) ->
 class TerminalController {
     // Keep the original standalone singleton lazy. A native module owner
     // may claim routing before any standalone access, without changing callers.
-    private enum SharedRouting {
+    private enum SharedRouting: Sendable {
         case unclaimed
         case standalone
         case detached(TerminalController)
         case retired
     }
-    private static var sharedRouting: SharedRouting = .unclaimed
+
+    // Only routing identity is synchronized here; controller operations keep
+    // their existing actor isolation. No controller construction or async
+    // work may occur under this lock.
+    private final class SharedRoutingStorage: @unchecked Sendable {
+        private let lock = NSLock()
+        private var state: SharedRouting = .unclaimed
+
+        func withLock<T>(_ body: (inout SharedRouting) -> T) -> T {
+            lock.withLock { body(&state) }
+        }
+    }
+
+    private nonisolated static let sharedRouting = SharedRoutingStorage()
+    // Preserve the original lazy singleton initialization in Swift 5 mode.
     private static let standaloneShared = TerminalController()
 
-    static var shared: TerminalController {
-        switch sharedRouting {
+    nonisolated static var shared: TerminalController {
+        let selection = sharedRouting.withLock { state in
+            if case .unclaimed = state { state = .standalone }
+            return state
+        }
+        switch selection {
         case .unclaimed:
-            sharedRouting = .standalone
-            return standaloneShared
+            preconditionFailure("Unclaimed CMux routing")
         case .standalone:
             return standaloneShared
         case .detached(let controller):
@@ -156,32 +173,35 @@ class TerminalController {
     /// Publish the paired module-local routing identities before any window work.
     /// The caller retains the owner and is responsible for its runtime lifecycle.
     static func installDetachedRouting(owner: AppDelegate, controller: TerminalController) -> Bool {
-        guard case .unclaimed = sharedRouting,
-              AppDelegate.shared == nil,
-              !owner.ownsStandaloneProcessLifecycle,
+        guard !owner.ownsStandaloneProcessLifecycle,
               owner.mainWindowContexts.isEmpty,
               !controller.usesStandaloneSocketDiscovery,
               controller.ownedConstructionState == .available,
               controller.tabManager == nil,
               !controller.socketServer.isRunning,
               !controller.socketServer.hasPendingAcceptLoopRearm else { return false }
-        sharedRouting = .detached(controller)
-        AppDelegate.shared = owner
-        return true
+        return sharedRouting.withLock { state in
+            guard case .unclaimed = state, AppDelegate.shared == nil else { return false }
+            AppDelegate.shared = owner
+            state = .detached(controller)
+            return true
+        }
     }
 
     /// Construction-only qualification: never use this as operational shutdown.
     /// Do not fall back to the standalone singleton after hosted retirement.
     static func retireUnstartedDetachedRouting(owner: AppDelegate, controller: TerminalController) -> Bool {
-        guard case .detached(let current) = sharedRouting,
-              current === controller, AppDelegate.shared === owner,
-              owner.mainWindowContexts.isEmpty,
+        guard owner.mainWindowContexts.isEmpty,
               controller.ownedConstructionState == .disposed,
               controller.tabManager == nil,
               !controller.socketServer.isRunning else { return false }
-        AppDelegate.shared = nil
-        sharedRouting = .retired
-        return true
+        return sharedRouting.withLock { state in
+            guard case .detached(let current) = state,
+                  current === controller, AppDelegate.shared === owner else { return false }
+            AppDelegate.shared = nil
+            state = .retired
+            return true
+        }
     }
     /// Bounded socket-worker deadline around the hosted CodeRouter mint.
     nonisolated static let codeRouterHandoffWorkerTimeoutSeconds: TimeInterval = 22
