@@ -87,6 +87,10 @@ final class SessionPersistenceTests: XCTestCase {
         let processWindows = Set(NSApp.windows.map { ObjectIdentifier($0) })
         let processDefaults = UserDefaults.standard
         let processBannerState = processDefaults.dictionary(forKey: "cmux.cloud.banner.dismissed") as? [String: String]
+        let processAccent = CmuxAccentColor.stored(in: processDefaults)
+        let ownerHex = processAccent.customHex == "#123456" ? "#654321" : "#123456"
+        defaults.set(CmuxAccentColorMode.custom.rawValue, forKey: CmuxAccentColorMode.userDefaultsKey)
+        defaults.set(ownerHex, forKey: CmuxAccentColorMode.customHexUserDefaultsKey)
         defer {
             defaults.removePersistentDomain(forName: suite)
             try? FileManager.default.removeItem(at: root)
@@ -100,9 +104,30 @@ final class SessionPersistenceTests: XCTestCase {
             socketConfigurationProvider: {
                 SocketControlServerConfiguration(accessMode: mode, preferredSocketPath: socketPath)
             },
-            lifecycleOwnership: .detachedModule
+            lifecycleOwnership: .detachedModule,
+            diagnosticLogDirectory: root.appendingPathComponent("diagnostics", isDirectory: true)
         )
         XCTAssertFalse(app.ownsStandaloneProcessLifecycle)
+        XCTAssertNil(app.agentChatTranscriptService)
+        XCTAssertEqual(app.accentColor, CmuxAccentColor(mode: .custom, customHex: ownerHex))
+        XCTAssertNotEqual(app.accentColor, processAccent)
+        XCTAssertEqual(CmuxAccentColor.stored(in: processDefaults), processAccent)
+
+        let diagnosticDirectory = root.appendingPathComponent("diagnostics", isDirectory: true)
+        let updateURL = diagnosticDirectory.appendingPathComponent("cmux-update.log")
+        let focusURL = diagnosticDirectory.appendingPathComponent("cmux-focus.log")
+        XCTAssertEqual(app.updateLog.logPath(), updateURL.path)
+        XCTAssertEqual(app.focusLog.logPath(), focusURL.path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: updateURL.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: focusURL.path))
+        app.updateLog.append("owned diagnostic fixture")
+        XCTAssertTrue(app.updateLog.snapshot().contains("owned diagnostic fixture"))
+        XCTAssertTrue(try String(contentsOf: updateURL, encoding: .utf8).contains("owned diagnostic fixture"))
+#if DEBUG
+        app.focusLog.append("owned focus fixture")
+        XCTAssertTrue(app.focusLog.snapshot().contains("owned focus fixture"))
+        XCTAssertTrue(try String(contentsOf: focusURL, encoding: .utf8).contains("owned focus fixture"))
+#endif
         XCTAssertNil(TerminalNotificationStore.notificationHookGlobalConfigPath(
             owner: app, manager: nil
         ))
@@ -190,7 +215,8 @@ final class SessionPersistenceTests: XCTestCase {
                     accessMode: .off, preferredSocketPath: root.appendingPathComponent("unused.sock").path
                 )
             },
-            lifecycleOwnership: .detachedModule
+            lifecycleOwnership: .detachedModule,
+            diagnosticLogDirectory: root.appendingPathComponent("diagnostics", isDirectory: true)
         )
         var ownedWindowId: UUID?
         defer {

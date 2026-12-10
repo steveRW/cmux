@@ -12,12 +12,12 @@ final class UpdateLogStore: UpdateLogging, @unchecked Sendable {
     private let logURL: URL
     private let formatter: ISO8601DateFormatter
 
-    init() {
+    init(directory: URL? = nil) {
         formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let logsDir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        logURL = logsDir.appendingPathComponent("Logs/cmux-update.log")
+        let logsDir = directory ?? (FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory).appendingPathComponent("Logs", isDirectory: true)
+        logURL = logsDir.appendingPathComponent("cmux-update.log")
         ensureLogFile()
     }
 
@@ -76,12 +76,12 @@ final class FocusLogStore: @unchecked Sendable {
     private let logURL: URL
     private let formatter: ISO8601DateFormatter
 
-    init() {
+    init(directory: URL? = nil) {
         formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let logsDir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        logURL = logsDir.appendingPathComponent("Logs/cmux-focus.log")
+        let logsDir = directory ?? (FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory).appendingPathComponent("Logs", isDirectory: true)
+        logURL = logsDir.appendingPathComponent("cmux-focus.log")
         ensureLogFile()
     }
 

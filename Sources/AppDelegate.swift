@@ -621,7 +621,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private let systemAppearanceObserver = SystemAppearanceObserver()
     /// Resolves `app.accentColor` once per change. Window roots, the sidebar
     /// snapshot and AppKit chrome read ``accentColor`` from here.
-    let accentColorObserver = CmuxAccentColorObserver()
+    let accentColorObserver: CmuxAccentColorObserver
     /// The resolved cmux accent for chrome drawing.
     var accentColor: CmuxAccentColor { accentColorObserver.current }
     private static let reloadConfigurationMenuItemIdentifier = NSUserInterfaceItemIdentifier("com.cmux.reloadConfiguration")
@@ -874,7 +874,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Strongly-held observers for every active TabManager. Each observer owns
     /// Combine subscriptions that publish workspace.updated to mobile clients.
     private var mobileWorkspaceListObservers: [ObjectIdentifier: MobileWorkspaceListObserver] = [:]
-    private let agentChatTranscriptService = AgentChatTranscriptService()
+    /// Detached construction has no transcript service unless its owner supplies one.
+    let agentChatTranscriptService: AgentChatTranscriptService?
     var settingsRuntime: SettingsRuntime?
     /// Injected before the coordinator is used; the managed-policy extension
     /// re-applies `DisableComputerUse` through it.
@@ -989,8 +990,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var browserAddressBarFocusObserver: NSObjectProtocol?
     private var browserAddressBarBlurObserver: NSObjectProtocol?
     private var browserWebViewFirstResponderObserver: NSObjectProtocol?
-    let updateLog = UpdateLogStore()
-    let focusLog = FocusLogStore()
+    let updateLog: UpdateLogStore
+    let focusLog: FocusLogStore
     /// Process-wide identity of the workspace currently being sidebar-dragged in
     /// any window. Owned here (the composition root) and injected into every
     /// window's `SidebarDragState` so cross-window drops resolve a single drag.
@@ -1549,12 +1550,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         sessionSnapshotStore: any SessionSnapshotStoring<AppSessionSnapshot>,
         sessionDefaults: UserDefaults,
         socketConfigurationProvider: @escaping () -> SocketControlServerConfiguration,
-        lifecycleOwnership: LifecycleOwnership = .standalone
+        lifecycleOwnership: LifecycleOwnership = .standalone,
+        diagnosticLogDirectory: URL? = nil,
+        detachedAgentChatTranscriptService: AgentChatTranscriptService? = nil
     ) {
+        precondition(lifecycleOwnership == .standalone || diagnosticLogDirectory?.isFileURL == true,
+                     "Detached CMux requires an explicit diagnostic log directory")
         self.sessionSnapshotStore = sessionSnapshotStore
         self.sessionDefaults = sessionDefaults
         self.socketConfigurationProvider = socketConfigurationProvider
         self.lifecycleOwnership = lifecycleOwnership
+        accentColorObserver = CmuxAccentColorObserver(defaults: sessionDefaults)
+        updateLog = UpdateLogStore(directory: diagnosticLogDirectory)
+        focusLog = FocusLogStore(directory: diagnosticLogDirectory)
+        agentChatTranscriptService = lifecycleOwnership == .standalone
+            ? AgentChatTranscriptService() : detachedAgentChatTranscriptService
         terminationWatchdog = lifecycleOwnership == .standalone ? TerminationWatchdog() : nil
         cloudBannerDismissalStore = CloudBannerDismissalStore(defaults: sessionDefaults)
         sshClipboardWriteTrustStore = SSHClipboardWriteTrustStore(defaults: sessionDefaults)
@@ -2659,7 +2669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard ownsStandaloneProcessLifecycle else { return }
         cloudWorkspaceOperationController?.cancelAll()
         StartupBreadcrumbLog.append("appDelegate.willTerminate.begin")
-        agentChatTranscriptService.shutdown()
+        agentChatTranscriptService?.shutdown()
         // Backstop for any terminate path that did not route through
         // prepareForConfirmedAppTermination(). Normal confirmed termination has already
         // persisted a fresh index before AppKit receives its reply; do not overwrite that
@@ -2824,7 +2834,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         devicesRegistry: DeviceSurfaceProviderRegistry? = nil,
         computersService: HiveComputersService? = nil
     ) {
-        guard ownsStandaloneProcessLifecycle else { return }
+        guard ownsStandaloneProcessLifecycle, let agentChatTranscriptService else { return }
         captureSessionLaunchStateIfNeeded()
         adoptWindowComposition(
             tabManager: tabManager,
