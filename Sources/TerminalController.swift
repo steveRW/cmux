@@ -234,6 +234,7 @@ class TerminalController {
     var socketReadSnapshotRefreshTask: Task<Void, Never>? = nil
     /// Topology notifications that invalidate the published read mirror.
     private var socketReadSnapshotObservers: [NSObjectProtocol] = []
+    private let eventNotificationCenter: NotificationCenter
     // Per-surface dedupe for high-frequency report_* socket telemetry.
     // Cross-thread contract (reintroduced by the tranche-B v1 worker lane):
     // the nonisolated seam witness controlSidebarScheduleScopedShellState
@@ -472,7 +473,7 @@ class TerminalController {
     /// composition owner and ``ControlCommandContext`` conformer. Constructed in
     /// `init`; its `context` is wired to `self` once `self` is available.
     let controlCommandCoordinator = ControlCommandCoordinator()
-    nonisolated let codexRestoreHookEvidence = CodexRestoreHookEvidence(storeURL: RestorableAgentKind.codex.hookStoreFileURL())
+    nonisolated let codexRestoreHookEvidence: CodexRestoreHookEvidence
 
     private final class V2BrowserUndefinedSentinel: Sendable {}
 
@@ -559,9 +560,43 @@ class TerminalController {
         return agentHookDeliveryQueue.enqueue(event)
     }
 
+    struct OwnedRuntimePaths: Sendable {
+        let simulatorOwnershipDirectory: URL
+        let simulatorRecoveryDirectory: URL
+        let codexRestoreHookStoreURL: URL
+        let cliExecutableURL: URL
+    }
+
+    /// Constructs the original controller without publishing the standalone singleton.
+    /// The owner must establish routing and a complete runtime lifecycle before use.
+    static func makeOwned(
+        socketStorage: OwnedSocketStorage,
+        paths: OwnedRuntimePaths,
+        mobileTaskModelDiscovery: MobileTaskModelDiscovery,
+        eventNotificationCenter: NotificationCenter
+    ) -> TerminalController {
+        let cliURL = paths.cliExecutableURL
+        let authority = socketStorage.capabilityAuthority
+        return TerminalController(
+            passwordStore: socketStorage.passwordStore,
+            ownedSocketStorage: socketStorage,
+            ownedRuntimePaths: paths,
+            eventNotificationCenter: eventNotificationCenter,
+            mobileTaskModelDiscovery: mobileTaskModelDiscovery,
+            agentHookDeliveryQueue: AgentHookDeliveryQueue(
+                process: AgentHookDeliveryProcess(
+                    executableURLProvider: { cliURL },
+                    socketCapabilityProvider: { authority.issueDeliveryCapability() }
+                )
+            )
+        )
+    }
+
     private init(
         passwordStore: SocketControlPasswordStore = SocketControlPasswordStore(),
         ownedSocketStorage: OwnedSocketStorage? = nil,
+        ownedRuntimePaths: OwnedRuntimePaths? = nil,
+        eventNotificationCenter: NotificationCenter = .default,
         transport: SocketTransport = SocketTransport(),
         listenerPolicy: SocketListenerPolicy = SocketListenerPolicy(),
         socketClientPreauthorizationLimiter: SocketClientPreauthorizationLimiter = .init(
@@ -583,6 +618,10 @@ class TerminalController {
         ),
         nativeSSHConnectionBroker: NativeSSHConnectionBroker = NativeSSHConnectionBroker()
     ) {
+        self.eventNotificationCenter = eventNotificationCenter
+        self.codexRestoreHookEvidence = CodexRestoreHookEvidence(
+            storeURL: ownedRuntimePaths?.codexRestoreHookStoreURL ?? RestorableAgentKind.codex.hookStoreFileURL()
+        )
         let passwordStore = ownedSocketStorage?.passwordStore ?? passwordStore
         self.passwordStore = passwordStore
         self.usesStandaloneSocketDiscovery = ownedSocketStorage == nil
@@ -650,20 +689,13 @@ class TerminalController {
             )
         }
         let simulatorOwnershipFileManager = FileManager()
-        let simulatorApplicationSupportDirectory = simulatorOwnershipFileManager.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        )[0]
-        let simulatorDurableRecoveryDirectory = simulatorApplicationSupportDirectory
-            .appendingPathComponent(
-                "com.cmux.simulator-ownership",
-                isDirectory: true
-            )
-        let simulatorOwnershipDirectory = simulatorOwnershipFileManager.temporaryDirectory
-            .appendingPathComponent(
-                "com.cmux.simulator-ownership",
-                isDirectory: true
-            )
+        let simulatorDurableRecoveryDirectory = ownedRuntimePaths?.simulatorRecoveryDirectory
+            ?? simulatorOwnershipFileManager.urls(
+                for: .applicationSupportDirectory, in: .userDomainMask
+            )[0].appendingPathComponent("com.cmux.simulator-ownership", isDirectory: true)
+        let simulatorOwnershipDirectory = ownedRuntimePaths?.simulatorOwnershipDirectory
+            ?? simulatorOwnershipFileManager.temporaryDirectory
+                .appendingPathComponent("com.cmux.simulator-ownership", isDirectory: true)
         self.simulatorLocationOwnershipScope = SimulatorLocationOwnershipScope(
             ownershipDirectory: simulatorOwnershipDirectory,
             recoveryDirectory: simulatorDurableRecoveryDirectory
@@ -724,7 +756,7 @@ class TerminalController {
             Notification.Name.workspaceTitleDidChange,
             Notification.Name.workspaceCurrentDirectoryDidChange,
         ].map { name in
-            NotificationCenter.default.addObserver(
+            eventNotificationCenter.addObserver(
                 forName: name,
                 object: nil,
                 // These topology notifications are posted by MainActor-owned
@@ -749,7 +781,7 @@ class TerminalController {
                 }
             }
         }
-        browserDownloadObserver = NotificationCenter.default.addObserver(
+        browserDownloadObserver = eventNotificationCenter.addObserver(
             forName: .browserDownloadEventDidArrive,
             object: nil,
             queue: .main
@@ -761,7 +793,7 @@ class TerminalController {
                 self.v2RecordBrowserDownloadEvent(surfaceId: surfaceId, event: event)
             }
         }
-        browserMainFrameCommitObserver = NotificationCenter.default.addObserver(
+        browserMainFrameCommitObserver = eventNotificationCenter.addObserver(
             forName: .browserMainFrameDidCommit,
             object: nil,
             queue: .main
@@ -17231,15 +17263,43 @@ class TerminalController {
         }
     }
 
-    deinit {
+    /// Releases construction-time resources only. The owner must never have
+    /// started the listener, attached a window, or started runtime services.
+    /// Full operational shutdown is a separate lifecycle contract.
+    func disposeUnstartedOwnedController() async -> Bool {
+        guard !usesStandaloneSocketDiscovery,
+              tabManager == nil,
+              !socketServer.isRunning,
+              !socketServer.hasPendingAcceptLoopRearm,
+              socketReadSnapshotRefreshTask == nil else { return false }
+        socketReadSnapshotObservers.forEach(eventNotificationCenter.removeObserver)
+        socketReadSnapshotObservers.removeAll()
         if let browserDownloadObserver {
-            NotificationCenter.default.removeObserver(browserDownloadObserver)
+            eventNotificationCenter.removeObserver(browserDownloadObserver)
+            self.browserDownloadObserver = nil
         }
         if let browserMainFrameCommitObserver {
-            NotificationCenter.default.removeObserver(browserMainFrameCommitObserver)
+            eventNotificationCenter.removeObserver(browserMainFrameCommitObserver)
+            self.browserMainFrameCommitObserver = nil
         }
-        // No stop() here: the controller is an app-lifetime singleton, so
-        // deinit never runs; listener teardown is applicationWillTerminate's
+        socketConnectionsTask.cancel()
+        await socketPasswordFileWatcher?.stop()
+        await socketConnectionsTask.value
+        return true
+    }
+
+    deinit {
+        if !usesStandaloneSocketDiscovery {
+            socketConnectionsTask.cancel()
+            socketReadSnapshotObservers.forEach(eventNotificationCenter.removeObserver)
+        }
+        if let browserDownloadObserver {
+            eventNotificationCenter.removeObserver(browserDownloadObserver)
+        }
+        if let browserMainFrameCommitObserver {
+            eventNotificationCenter.removeObserver(browserMainFrameCommitObserver)
+        }
+        // Standalone listener teardown remains applicationWillTerminate's
         // synchronous stop() on the main actor.
     }
 }

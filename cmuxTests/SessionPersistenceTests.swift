@@ -48,6 +48,49 @@ final class SessionPersistenceTests: XCTestCase {
     }
 
     @MainActor
+    func testUnstartedOwnedTerminalControllerReleasesConstructionResources() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cmux-owned-controller-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let socket = OwnedSocketStorage(
+            stateDirectory: root,
+            initialSocketPath: root.appendingPathComponent("owned.sock").path,
+            capabilityAuthority: SocketClientCapabilityAuthority(
+                secret: Data(repeating: 0x53, count: SocketClientCapabilityAuthority.secureByteCount),
+                audience: "cmux.owned.controller.fixture"
+            )
+        )
+        let modelDiscovery = MobileTaskModelDiscovery.live(
+            homeDirectory: root, shellPath: "/bin/zsh"
+        )
+        var controller: TerminalController? = TerminalController.makeOwned(
+            socketStorage: socket,
+            paths: .init(
+                simulatorOwnershipDirectory: root.appendingPathComponent("simulator"),
+                simulatorRecoveryDirectory: root.appendingPathComponent("recovery"),
+                codexRestoreHookStoreURL: root.appendingPathComponent("codex.json"),
+                cliExecutableURL: root.appendingPathComponent("cmux")
+            ),
+            mobileTaskModelDiscovery: modelDiscovery,
+            eventNotificationCenter: NotificationCenter()
+        )
+        weak var released = controller
+        do {
+            let actual = try XCTUnwrap(controller)
+            XCTAssertFalse(actual.usesStandaloneSocketDiscovery)
+            XCTAssertTrue(actual.mobileTaskModelDiscovery === modelDiscovery)
+            XCTAssertEqual(actual.passwordStore.passwordFileURL, socket.passwordStore.passwordFileURL)
+            XCTAssertFalse(actual.socketServer.isRunning)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: socket.initialSocketPath))
+            let disposed = await actual.disposeUnstartedOwnedController()
+            XCTAssertTrue(disposed)
+        }
+        controller = nil
+        XCTAssertNil(released)
+    }
+
+    @MainActor
     func testOwnedSocketCompositionSharesSecretStoreAndExplicitCapabilityAuthority() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("cmux-owned-socket-composition-\(UUID().uuidString)")
