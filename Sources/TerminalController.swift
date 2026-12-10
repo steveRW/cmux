@@ -128,7 +128,61 @@ nonisolated private func v2RemotePTYUserFacingErrorMessage(_ message: String) ->
 /// Allows automated testing and external control of terminal tabs
 @MainActor
 class TerminalController {
-    static let shared = TerminalController()
+    // Keep the original standalone singleton lazy. A native module owner
+    // may claim routing before any standalone access, without changing callers.
+    private enum SharedRouting {
+        case unclaimed
+        case standalone
+        case detached(TerminalController)
+        case retired
+    }
+    private static var sharedRouting: SharedRouting = .unclaimed
+    private static let standaloneShared = TerminalController()
+
+    static var shared: TerminalController {
+        switch sharedRouting {
+        case .unclaimed:
+            sharedRouting = .standalone
+            return standaloneShared
+        case .standalone:
+            return standaloneShared
+        case .detached(let controller):
+            return controller
+        case .retired:
+            preconditionFailure("CMux detached controller routing has been retired")
+        }
+    }
+
+    /// Publish the paired module-local routing identities before any window work.
+    /// The caller retains the owner and is responsible for its runtime lifecycle.
+    static func installDetachedRouting(owner: AppDelegate, controller: TerminalController) -> Bool {
+        guard case .unclaimed = sharedRouting,
+              AppDelegate.shared == nil,
+              !owner.ownsStandaloneProcessLifecycle,
+              owner.mainWindowContexts.isEmpty,
+              !controller.usesStandaloneSocketDiscovery,
+              controller.ownedConstructionState == .available,
+              controller.tabManager == nil,
+              !controller.socketServer.isRunning,
+              !controller.socketServer.hasPendingAcceptLoopRearm else { return false }
+        sharedRouting = .detached(controller)
+        AppDelegate.shared = owner
+        return true
+    }
+
+    /// Construction-only qualification: never use this as operational shutdown.
+    /// Do not fall back to the standalone singleton after hosted retirement.
+    static func retireUnstartedDetachedRouting(owner: AppDelegate, controller: TerminalController) -> Bool {
+        guard case .detached(let current) = sharedRouting,
+              current === controller, AppDelegate.shared === owner,
+              owner.mainWindowContexts.isEmpty,
+              controller.ownedConstructionState == .disposed,
+              controller.tabManager == nil,
+              !controller.socketServer.isRunning else { return false }
+        AppDelegate.shared = nil
+        sharedRouting = .retired
+        return true
+    }
     /// Bounded socket-worker deadline around the hosted CodeRouter mint.
     nonisolated static let codeRouterHandoffWorkerTimeoutSeconds: TimeInterval = 22
     private enum ReloadConfigurationWaitResult: Sendable {
@@ -235,6 +289,8 @@ class TerminalController {
     /// Topology notifications that invalidate the published read mirror.
     private var socketReadSnapshotObservers: [NSObjectProtocol] = []
     private let eventNotificationCenter: NotificationCenter
+    private enum OwnedConstructionState { case available, disposing, disposed }
+    private var ownedConstructionState: OwnedConstructionState = .available
     // Per-surface dedupe for high-frequency report_* socket telemetry.
     // Cross-thread contract (reintroduced by the tranche-B v1 worker lane):
     // the nonisolated seam witness controlSidebarScheduleScopedShellState
@@ -17268,10 +17324,12 @@ class TerminalController {
     /// Full operational shutdown is a separate lifecycle contract.
     func disposeUnstartedOwnedController() async -> Bool {
         guard !usesStandaloneSocketDiscovery,
+              ownedConstructionState == .available,
               tabManager == nil,
               !socketServer.isRunning,
               !socketServer.hasPendingAcceptLoopRearm,
               socketReadSnapshotRefreshTask == nil else { return false }
+        ownedConstructionState = .disposing
         socketReadSnapshotObservers.forEach(eventNotificationCenter.removeObserver)
         socketReadSnapshotObservers.removeAll()
         if let browserDownloadObserver {
@@ -17285,6 +17343,7 @@ class TerminalController {
         socketConnectionsTask.cancel()
         await socketPasswordFileWatcher?.stop()
         await socketConnectionsTask.value
+        ownedConstructionState = .disposed
         return true
     }
 
