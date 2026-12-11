@@ -181,11 +181,52 @@ class TerminalController {
               controller.tabManager == nil,
               !controller.socketServer.isRunning,
               !controller.socketServer.hasPendingAcceptLoopRearm else { return false }
-        return sharedRouting.withLock { state in
+        let installed = sharedRouting.withLock { state in
             guard case .unclaimed = state, AppDelegate.shared == nil else { return false }
             AppDelegate.shared = owner
             state = .detached(controller)
             return true
+        }
+        if installed {
+            controller.installDetachedWorkspaceEventRelay(owner: owner)
+        }
+        return installed
+    }
+
+    private func installDetachedWorkspaceEventRelay(owner: AppDelegate) {
+        precondition(detachedWorkspaceEventObservers.isEmpty)
+        detachedWorkspaceEventObservers = [
+            Notification.Name.workspaceOrderDidChange,
+            Notification.Name.workspaceTitleDidChange,
+            Notification.Name.workspacePaneGeometryDidChange,
+            Notification.Name.workspaceCurrentDirectoryDidChange,
+        ].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self, weak owner] note in
+                // Original workspace publishers mutate on the main actor. A
+                // foreign off-main post must not enter the owned graph.
+                guard Thread.isMainThread else { return }
+                MainActor.assumeIsolated {
+                    guard let self, let owner, AppDelegate.shared === owner,
+                          self.ownedConstructionState == .available else { return }
+                    let manager: TabManager
+                    switch name {
+                    case .workspaceOrderDidChange, .workspaceTitleDidChange:
+                        guard let sender = note.object as? TabManager else { return }
+                        manager = sender
+                    case .workspacePaneGeometryDidChange, .workspaceCurrentDirectoryDidChange:
+                        guard let workspace = note.object as? Workspace,
+                              !workspace.isRetiredFromOwningTabManager,
+                              let sender = workspace.owningTabManager,
+                              sender.workspacesById[workspace.id] === workspace else { return }
+                        manager = sender
+                    default:
+                        return
+                    }
+                    guard !manager.isFinalizedForWindowClose,
+                          owner.ownsMainWindowTabManager(manager) else { return }
+                    self.eventNotificationCenter.post(note)
+                }
+            }
         }
     }
 
@@ -309,6 +350,7 @@ class TerminalController {
     var socketReadSnapshotRefreshTask: Task<Void, Never>? = nil
     /// Topology notifications that invalidate the published read mirror.
     private var socketReadSnapshotObservers: [NSObjectProtocol] = []
+    private var detachedWorkspaceEventObservers: [NSObjectProtocol] = []
     private let eventNotificationCenter: NotificationCenter
     private enum OwnedConstructionState { case available, disposing, disposed }
     private var ownedConstructionState: OwnedConstructionState = .available
@@ -17351,6 +17393,8 @@ class TerminalController {
               !socketServer.hasPendingAcceptLoopRearm,
               socketReadSnapshotRefreshTask == nil else { return false }
         ownedConstructionState = .disposing
+        detachedWorkspaceEventObservers.forEach(NotificationCenter.default.removeObserver)
+        detachedWorkspaceEventObservers.removeAll()
         socketReadSnapshotObservers.forEach(eventNotificationCenter.removeObserver)
         socketReadSnapshotObservers.removeAll()
         if let browserDownloadObserver {
@@ -17371,6 +17415,7 @@ class TerminalController {
     deinit {
         if !usesStandaloneSocketDiscovery {
             socketConnectionsTask.cancel()
+            detachedWorkspaceEventObservers.forEach(NotificationCenter.default.removeObserver)
             socketReadSnapshotObservers.forEach(eventNotificationCenter.removeObserver)
         }
         if let browserDownloadObserver {
