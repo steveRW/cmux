@@ -176,6 +176,7 @@ class TerminalController {
         guard !owner.ownsStandaloneProcessLifecycle,
               owner.mainWindowContexts.isEmpty,
               owner.ownerNotificationCenter === controller.eventNotificationCenter,
+              controller.eventNotificationCenter !== NotificationCenter.default,
               !controller.usesStandaloneSocketDiscovery,
               controller.ownedConstructionState == .available,
               controller.tabManager == nil,
@@ -189,6 +190,7 @@ class TerminalController {
         }
         if installed {
             controller.installDetachedWorkspaceEventRelay(owner: owner)
+            controller.installDetachedBrowserEventRelay(owner: owner)
         }
         return installed
     }
@@ -225,6 +227,46 @@ class TerminalController {
                     guard !manager.isFinalizedForWindowClose,
                           owner.ownsMainWindowTabManager(manager) else { return }
                     self.eventNotificationCenter.post(note)
+                }
+            }
+        }
+    }
+
+    // Keep the original browser publishers unchanged. Relay only events from
+    // the paired hosted owner; never use the active window as authority.
+    private func installDetachedBrowserEventRelay(owner: AppDelegate) {
+        precondition(detachedBrowserEventObservers.isEmpty)
+        detachedBrowserEventObservers = [
+            Notification.Name.browserMainFrameDidCommit,
+            Notification.Name.browserDownloadEventDidArrive,
+        ].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self, weak owner] note in
+                guard Thread.isMainThread else { return }
+                MainActor.assumeIsolated {
+                    guard let self, let owner, AppDelegate.shared === owner,
+                          self.ownedConstructionState == .available,
+                          let panel = note.object as? BrowserPanel,
+                          let surfaceId = note.userInfo?["surfaceId"] as? UUID,
+                          surfaceId == panel.id,
+                          !panel.isClosingWebViewLifecycle else { return }
+                    if name == .browserMainFrameDidCommit {
+                        // Prior exact identity permits invalidation, not admission,
+                        // during the synchronous detach/attach gap.
+                        guard self.hostedBrowserIdentities[surfaceId]?.panel === panel
+                            || self.admitHostedBrowser(panel) else { return }
+                        self.eventNotificationCenter.post(note)
+                    } else {
+                        guard let info = note.userInfo,
+                              let event = info["event"] as? [String: Any] else { return }
+                        Task { @MainActor [weak self, weak owner, weak panel] in
+                            guard let self, let owner, AppDelegate.shared === owner,
+                                  let panel, self.admitHostedBrowser(panel) else { return }
+                            // Record before notifying: private-center observer order
+                            // must not determine whether a waiting command sees it.
+                            self.v2RecordBrowserDownloadEvent(surfaceId: surfaceId, event: event)
+                            self.eventNotificationCenter.post(name: name, object: panel, userInfo: info)
+                        }
+                    }
                 }
             }
         }
@@ -351,6 +393,7 @@ class TerminalController {
     /// Topology notifications that invalidate the published read mirror.
     private var socketReadSnapshotObservers: [NSObjectProtocol] = []
     private var detachedWorkspaceEventObservers: [NSObjectProtocol] = []
+    private var detachedBrowserEventObservers: [NSObjectProtocol] = []
     private let eventNotificationCenter: NotificationCenter
     private enum OwnedConstructionState { case available, disposing, disposed }
     private var ownedConstructionState: OwnedConstructionState = .available
@@ -601,6 +644,72 @@ class TerminalController {
     private nonisolated static let v2BrowserEvalEnvelopeTypeUndefined = "undefined"
     private nonisolated static let v2BrowserEvalEnvelopeTypeValue = "value"
 
+    @MainActor
+    private final class HostedBrowserIdentity {
+        weak var panel: BrowserPanel?
+        init(_ panel: BrowserPanel) { self.panel = panel }
+    }
+
+    private var hostedBrowserIdentities: [UUID: HostedBrowserIdentity] = [:]
+
+    private func ownsHostedBrowser(_ panel: BrowserPanel) -> Bool {
+        guard ownedConstructionState == .available,
+              let owner = AppDelegate.shared, !owner.ownsStandaloneProcessLifecycle,
+              owner.ownerNotificationCenter === eventNotificationCenter,
+              Self.sharedRouting.withLock({ state in
+                  if case .detached(let controller) = state { return controller === self }
+                  return false
+              }),
+              !panel.isClosingWebViewLifecycle else { return false }
+        let ownerID = panel.workspaceId
+        if let dock = owner.existingWindowDock(forWindowId: ownerID),
+           !dock.isRetired,
+           let manager = owner.tabManagerForWindowDockOwner(ownerID),
+           !manager.isFinalizedForWindowClose,
+           owner.ownsMainWindowTabManager(manager),
+           dock.panels[panel.id] as? BrowserPanel === panel,
+           dock.paneId(forPanelId: panel.id) != nil {
+            return true
+        }
+        guard let manager = owner.tabManagerFor(tabId: ownerID),
+              !manager.isFinalizedForWindowClose,
+              owner.ownsMainWindowTabManager(manager),
+              let workspace = manager.workspacesById[ownerID],
+              workspace.owningTabManager === manager,
+              !workspace.isRetiredFromOwningTabManager else { return false }
+        if workspace.panels[panel.id] as? BrowserPanel === panel,
+           workspace.paneId(forPanelId: panel.id) != nil {
+            return true
+        }
+        guard let dock = workspace._dockSplit, !dock.isRetired else { return false }
+        return dock.panels[panel.id] as? BrowserPanel === panel
+            && dock.paneId(forPanelId: panel.id) != nil
+    }
+
+    private func admitHostedBrowser(_ panel: BrowserPanel) -> Bool {
+        if usesStandaloneSocketDiscovery { return true }
+        guard ownsHostedBrowser(panel) else { return false }
+        if hostedBrowserIdentities[panel.id]?.panel !== panel {
+            clearBrowserSurfaceState(panel.id)
+            hostedBrowserIdentities[panel.id] = HostedBrowserIdentity(panel)
+        }
+        return true
+    }
+
+    private func clearBrowserSurfaceState(_ surfaceId: UUID) {
+        hostedBrowserIdentities.removeValue(forKey: surfaceId)
+        v2BrowserDocumentState.removeSurface(surfaceId)
+        v2BrowserDownloadEventsBySurface.removeValue(forKey: surfaceId)
+        v2ConsumedBrowserDownloadKeysBySurface.removeValue(forKey: surfaceId)
+        v2BrowserUnsupportedNetworkRequestsBySurface.removeValue(forKey: surfaceId)
+    }
+
+    private func permitsHostedDownloadWait(_ identity: HostedBrowserIdentity, surfaceId: UUID) -> Bool {
+        guard hostedBrowserIdentities[surfaceId] === identity,
+              let panel = identity.panel, panel.id == surfaceId else { return false }
+        return ownsHostedBrowser(panel)
+    }
+
     private var v2BrowserDocumentState = BrowserAutomationDocumentState()
     private var v2BrowserDownloadEventsBySurface: [UUID: [[String: Any]]] = [:]
     private var v2ConsumedBrowserDownloadKeysBySurface: [UUID: [String]] = [:]
@@ -637,10 +746,7 @@ class TerminalController {
         }
         for surfaceId in uniqueSurfaceIds {
             removeLocalSizingHost(surfaceID: surfaceId)
-            v2BrowserDocumentState.removeSurface(surfaceId)
-            v2BrowserDownloadEventsBySurface.removeValue(forKey: surfaceId)
-            v2ConsumedBrowserDownloadKeysBySurface.removeValue(forKey: surfaceId)
-            v2BrowserUnsupportedNetworkRequestsBySurface.removeValue(forKey: surfaceId)
+            clearBrowserSurfaceState(surfaceId)
             controlCommandCoordinator.removeRef(kind: .surface, uuid: surfaceId)
         }
         for paneId in Set(paneIds) { controlCommandCoordinator.removeRef(kind: .pane, uuid: paneId) }
@@ -900,16 +1006,18 @@ class TerminalController {
                 }
             }
         }
-        browserDownloadObserver = eventNotificationCenter.addObserver(
-            forName: .browserDownloadEventDidArrive,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            guard let surfaceId = note.userInfo?["surfaceId"] as? UUID,
-                  let event = note.userInfo?["event"] as? [String: Any] else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.v2RecordBrowserDownloadEvent(surfaceId: surfaceId, event: event)
+        if usesStandaloneSocketDiscovery {
+            browserDownloadObserver = eventNotificationCenter.addObserver(
+                forName: .browserDownloadEventDidArrive,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                guard let surfaceId = note.userInfo?["surfaceId"] as? UUID,
+                      let event = note.userInfo?["event"] as? [String: Any] else { return }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.v2RecordBrowserDownloadEvent(surfaceId: surfaceId, event: event)
+                }
             }
         }
         browserMainFrameCommitObserver = eventNotificationCenter.addObserver(
@@ -923,7 +1031,14 @@ class TerminalController {
             // returns. Drop the old page's frame and refs here, not in a
             // deferred task, so no command can use them against the new page.
             MainActor.assumeIsolated {
-                self?.v2BrowserDocumentState.mainFrameDidCommit(surfaceID: surfaceId)
+                guard let self else { return }
+                if !self.usesStandaloneSocketDiscovery {
+                    guard self.ownedConstructionState == .available,
+                          let panel = note.object as? BrowserPanel,
+                          panel.id == surfaceId, !panel.isClosingWebViewLifecycle,
+                          self.hostedBrowserIdentities[surfaceId]?.panel === panel else { return }
+                }
+                self.v2BrowserDocumentState.mainFrameDidCommit(surfaceID: surfaceId)
             }
         }
     }
@@ -7190,6 +7305,9 @@ class TerminalController {
         )
         if dockResolution.handled {
             // The dock resolver asks v2BrowserReplTabRefusal itself.
+            if let context = dockResolution.context, !admitHostedBrowser(context.browserPanel) {
+                return (nil, .err(code: "not_found", message: "Browser surface is not owned", data: nil))
+            }
             return (dockResolution.context, dockResolution.error)
         }
 
@@ -7217,6 +7335,9 @@ class TerminalController {
         }
         if let refusal = v2BrowserReplTabRefusal(surfaceId) {
             return (nil, refusal)
+        }
+        guard admitHostedBrowser(browserPanel) else {
+            return (nil, .err(code: "not_found", message: "Browser surface is not owned", data: nil))
         }
         return (
             V2BrowserPanelContext(
@@ -10706,6 +10827,7 @@ class TerminalController {
         let surfaceRef: Any
         let queuedEvent: [String: Any]?
         let error: V2CallResult?
+        var hostedIdentity: HostedBrowserIdentity? = nil
     }
 
     private enum V2DownloadFileWaitResult: Sendable {
@@ -10846,7 +10968,11 @@ class TerminalController {
             ])
         }
 
-        guard let downloadEvent = v2WaitForDownloadEvent(surfaceId: snapshot.surfaceId, timeout: timeout) else {
+        guard let downloadEvent = v2WaitForDownloadEvent(
+            surfaceId: snapshot.surfaceId,
+            timeout: timeout,
+            hostedIdentity: snapshot.hostedIdentity
+        ) else {
             return .err(
                 code: "timeout",
                 message: "No download event observed",
@@ -10927,7 +11053,8 @@ class TerminalController {
                 queuedEvent: Self.v2WorkerString(params, "path") == nil
                     ? v2PopBrowserDownloadEvent(surfaceId: context.surfaceId)
                     : nil,
-                error: nil
+                error: nil,
+                hostedIdentity: hostedBrowserIdentities[context.surfaceId]
             )
         }
     }
@@ -11050,7 +11177,14 @@ class TerminalController {
         return ready ? .ready : .timeout
     }
 
-    private nonisolated func v2WaitForDownloadEvent(surfaceId: UUID, timeout: TimeInterval) -> [String: Any]? {
+    private nonisolated func v2WaitForDownloadEvent(
+        surfaceId: UUID,
+        timeout: TimeInterval,
+        hostedIdentity: HostedBrowserIdentity?
+    ) -> [String: Any]? {
+        let hosted = v2MainSync { !usesStandaloneSocketDiscovery }
+        guard !hosted || hostedIdentity != nil else { return nil }
+        let center = v2MainSync { hosted ? eventNotificationCenter : NotificationCenter.default }
         let lock = NSLock()
         let semaphore = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var finished = false
@@ -11069,7 +11203,25 @@ class TerminalController {
             semaphore.signal()
         }
 
-        observer = NotificationCenter.default.addObserver(
+        // The hosted relay records before posting to the private center.
+        // Claim and consume the existing queued event together, only once,
+        // whether the initial queue check or the callback wins the race.
+        @MainActor func claimHostedQueuedEvent() {
+            guard let hostedIdentity,
+                  permitsHostedDownloadWait(hostedIdentity, surfaceId: surfaceId) else { return }
+            lock.lock()
+            guard !finished,
+                  let queued = v2PopBrowserDownloadEvent(surfaceId: surfaceId) else {
+                lock.unlock()
+                return
+            }
+            finished = true
+            event = queued
+            lock.unlock()
+            semaphore.signal()
+        }
+
+        observer = center.addObserver(
             forName: .browserDownloadEventDidArrive,
             object: nil,
             queue: nil
@@ -11079,20 +11231,30 @@ class TerminalController {
                   (event["type"] as? String) != "started" else {
                 return
             }
+            if hosted {
+                self.v2MainSync {
+                    guard let panel = note.object as? BrowserPanel,
+                          hostedIdentity?.panel === panel else { return }
+                    claimHostedQueuedEvent()
+                }
+                return
+            }
             guard self.v2MainSync({ self.v2ShouldStoreBrowserDownloadEvent(event, surfaceId: surfaceId) }) else { return }
             finishOnce(event)
         }
 
-        if let queued = v2MainSync({ v2PopBrowserDownloadEvent(surfaceId: surfaceId) }) {
+        if hosted {
+            v2MainSync { claimHostedQueuedEvent() }
+        } else if let queued = v2MainSync({ v2PopBrowserDownloadEvent(surfaceId: surfaceId) }) {
             finishOnce(queued)
         }
         if semaphore.wait(timeout: .now() + timeout) == .timedOut {
             finishOnce(nil)
         }
         if let observer {
-            NotificationCenter.default.removeObserver(observer)
+            center.removeObserver(observer)
         }
-        if let event {
+        if !hosted, let event {
             v2MainSync {
                 v2MarkBrowserDownloadEventConsumed(event, surfaceId: surfaceId)
             }
@@ -17395,6 +17557,11 @@ class TerminalController {
         ownedConstructionState = .disposing
         detachedWorkspaceEventObservers.forEach(NotificationCenter.default.removeObserver)
         detachedWorkspaceEventObservers.removeAll()
+        detachedBrowserEventObservers.forEach(NotificationCenter.default.removeObserver)
+        detachedBrowserEventObservers.removeAll()
+        for id in Array(hostedBrowserIdentities.keys) {
+            clearBrowserSurfaceState(id)
+        }
         socketReadSnapshotObservers.forEach(eventNotificationCenter.removeObserver)
         socketReadSnapshotObservers.removeAll()
         if let browserDownloadObserver {
@@ -17416,6 +17583,7 @@ class TerminalController {
         if !usesStandaloneSocketDiscovery {
             socketConnectionsTask.cancel()
             detachedWorkspaceEventObservers.forEach(NotificationCenter.default.removeObserver)
+            detachedBrowserEventObservers.forEach(NotificationCenter.default.removeObserver)
             socketReadSnapshotObservers.forEach(eventNotificationCenter.removeObserver)
         }
         if let browserDownloadObserver {
